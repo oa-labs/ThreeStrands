@@ -136,20 +136,17 @@ pub(crate) fn source_domain_from_sender(sender: &str) -> Option<&str> {
 pub struct MeetingCountEvent {
     pub id: Option<String>,
     pub ical_uid: Option<String>,
-    pub status: Option<String>,
-    pub transparency: Option<String>,
-    pub event_type: Option<String>,
     /// Timed start/end as RFC 3339; `None` for all-day events.
     pub start_date_time: Option<String>,
     pub end_date_time: Option<String>,
-    pub attendees: Vec<MeetingCountAttendee>,
-}
-
-/// One attendee as meeting counting sees it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MeetingCountAttendee {
-    pub is_self: bool,
-    pub response_status: Option<String>,
+    /// The provider reported the event cancelled.
+    pub cancelled: bool,
+    /// The event does not block time (Google `transparent`).
+    pub transparent: bool,
+    /// Not an ordinary event (Google `eventType` other than `default`).
+    pub non_meeting_type: bool,
+    /// The account holder declined this event.
+    pub self_declined: bool,
 }
 
 /// The local days a counted meeting occupies, or `None` when the event does
@@ -161,13 +158,7 @@ fn counted_meeting_days(
     event: &MeetingCountEvent,
     zone: chrono_tz::Tz,
 ) -> Option<Vec<chrono::NaiveDate>> {
-    if event.status.as_deref() == Some("cancelled")
-        || event.transparency.as_deref() == Some("transparent")
-        || !matches!(event.event_type.as_deref(), None | Some("default"))
-        || event.attendees.iter().any(|attendee| {
-            attendee.is_self && attendee.response_status.as_deref() == Some("declined")
-        })
-    {
+    if event.cancelled || event.transparent || event.non_meeting_type || event.self_declined {
         return None;
     }
     let start_text = event.start_date_time.as_deref()?;
@@ -242,69 +233,102 @@ pub fn count_meetings_per_day(
     counts.into_iter().collect()
 }
 
-/// Why a calendar list could not be read. Only a rejected OAuth refresh
-/// (`invalid_grant` and kin) counts as needing a reconnect; a Google API
-/// failure such as an HTTP 401 from the calendarList fetch stays `Other`,
-/// so a transient rejection never forces one.
+/// Why a calendar operation could not be completed. Only a rejected OAuth
+/// refresh (`invalid_grant` and kin) counts as needing a reconnect; a
+/// provider API failure such as an HTTP 401 stays `Other`, so a transient
+/// rejection never forces one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CalendarListError {
+pub enum CalendarError {
     ReauthenticationRequired(String),
+    Unsupported(String),
+    NotFound(String),
+    Transient(String),
     Other(String),
 }
 
-impl CalendarListError {
+pub type CalendarResult<T> = Result<T, CalendarError>;
+
+impl CalendarError {
     pub fn needs_reconnect(&self) -> bool {
         matches!(self, Self::ReauthenticationRequired(_))
     }
 
+    pub fn is_unsupported(&self) -> bool {
+        matches!(self, Self::Unsupported(_))
+    }
+
     pub fn message(&self) -> &str {
         match self {
-            Self::ReauthenticationRequired(message) | Self::Other(message) => message,
+            Self::ReauthenticationRequired(message)
+            | Self::Unsupported(message)
+            | Self::NotFound(message)
+            | Self::Transient(message)
+            | Self::Other(message) => message,
         }
     }
 }
 
-impl std::fmt::Display for CalendarListError {
+impl std::fmt::Display for CalendarError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.message())
     }
 }
 
-impl std::error::Error for CalendarListError {}
+impl std::error::Error for CalendarError {}
 
-impl From<AccessTokenError> for CalendarListError {
+impl From<AccessTokenError> for CalendarError {
     fn from(error: AccessTokenError) -> Self {
         match error {
             AccessTokenError::ReauthenticationRequired(message) => {
                 Self::ReauthenticationRequired(message)
             }
-            AccessTokenError::Transient(message) => Self::Other(message),
+            AccessTokenError::Transient(message) => Self::Transient(message),
         }
     }
 }
 
-impl From<String> for CalendarListError {
+impl From<String> for CalendarError {
     fn from(message: String) -> Self {
         Self::Other(message)
     }
 }
 
-impl From<&str> for CalendarListError {
+impl From<&str> for CalendarError {
     fn from(message: &str) -> Self {
         Self::Other(message.to_string())
     }
 }
 
-impl From<CalendarListError> for String {
-    fn from(error: CalendarListError) -> Self {
+impl From<CalendarError> for String {
+    fn from(error: CalendarError) -> Self {
         error.to_string()
     }
 }
 
-impl From<CalendarListError> for crate::AppError {
-    fn from(error: CalendarListError) -> Self {
+impl From<CalendarError> for crate::AppError {
+    fn from(error: CalendarError) -> Self {
         Self::Message(error.to_string())
     }
+}
+
+/// What a calendar provider can do, so callers can skip the operations a
+/// backend does not offer instead of discovering that per call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarCapabilities {
+    pub writable: bool,
+    pub supports_rsvp: bool,
+    pub supports_following_delete: bool,
+    pub supports_guest_availability: bool,
+    pub supports_created_between: bool,
+    pub supports_location_search: bool,
+    pub auto_holiday_feeds: bool,
+}
+
+/// The credential a calendar provider holds. Only OAuth exists today;
+/// later providers carry their own auth shape behind this seam so
+/// construction sites do not name `OAuthCredential` directly.
+pub enum CalendarAuth {
+    OAuth(OAuthCredential),
 }
 
 /// A meeting the user set up, with when they created it.
@@ -342,10 +366,14 @@ pub fn fill_attendee_names(events: &mut [CreatedEvent], contact_names: &HashMap<
 pub trait CalendarProvider: Send + Sync {
     fn kind(&self) -> CalendarProviderKind;
 
-    async fn list_calendar_options(
-        &self,
-        account_id: &str,
-    ) -> Result<Vec<CalendarOption>, CalendarListError>;
+    fn capabilities(&self) -> CalendarCapabilities;
+
+    /// Whether `id` names one of this provider's automatic holiday feeds.
+    fn is_holiday_calendar(&self, _id: &str) -> bool {
+        false
+    }
+
+    async fn list_calendar_options(&self, account_id: &str) -> CalendarResult<Vec<CalendarOption>>;
 
     async fn fetch_schedule(
         &self,
@@ -354,39 +382,55 @@ pub trait CalendarProvider: Send + Sync {
         time_min: &str,
         time_max: &str,
         time_zone: &str,
-    ) -> Result<Vec<ScheduleEvent>, String>;
+    ) -> CalendarResult<Vec<ScheduleEvent>>;
 
     async fn fetch_event(
         &self,
         account_id: &str,
         calendar_id: &str,
         schedule_id: &str,
-    ) -> Result<ScheduleEvent, String>;
+    ) -> CalendarResult<ScheduleEvent>;
 
     async fn create_event(
         &self,
-        request: &CreateCalendarEventRequest,
-    ) -> Result<ScheduleEvent, String>;
+        _request: &CreateCalendarEventRequest,
+    ) -> CalendarResult<ScheduleEvent> {
+        Err(CalendarError::Unsupported(
+            "This calendar provider does not support creating events.".into(),
+        ))
+    }
 
     async fn update_event(
         &self,
-        request: &UpdateCalendarEventRequest,
-    ) -> Result<ScheduleEvent, String>;
+        _request: &UpdateCalendarEventRequest,
+    ) -> CalendarResult<ScheduleEvent> {
+        Err(CalendarError::Unsupported(
+            "This calendar provider does not support updating events.".into(),
+        ))
+    }
 
     async fn delete_event(
         &self,
-        calendar_id: &str,
-        schedule_id: &str,
-        scope: EventDeleteScope,
-    ) -> Result<Option<String>, String>;
+        _calendar_id: &str,
+        _schedule_id: &str,
+        _scope: EventDeleteScope,
+    ) -> CalendarResult<Option<String>> {
+        Err(CalendarError::Unsupported(
+            "This calendar provider does not support deleting events.".into(),
+        ))
+    }
 
     async fn update_response(
         &self,
-        account_id: &str,
-        calendar_id: &str,
-        schedule_id: &str,
-        response_status: &str,
-    ) -> Result<ScheduleEvent, String>;
+        _account_id: &str,
+        _calendar_id: &str,
+        _schedule_id: &str,
+        _response_status: &str,
+    ) -> CalendarResult<ScheduleEvent> {
+        Err(CalendarError::Unsupported(
+            "This calendar provider does not support RSVPs.".into(),
+        ))
+    }
 
     /// `calendar_ids: None` checks the account's primary calendar.
     async fn fetch_freebusy(
@@ -397,23 +441,34 @@ pub trait CalendarProvider: Send + Sync {
         time_max: &str,
         time_zone: &str,
         drive_time_buffer_minutes: u32,
-    ) -> Result<FreeBusyResult, String>;
+    ) -> CalendarResult<FreeBusyResult>;
 
     async fn fetch_holiday_busy(
         &self,
-        calendar_id: &str,
-        time_min: &str,
-        time_max: &str,
-        time_zone: &str,
-    ) -> Result<Vec<BusyInterval>, String>;
+        _calendar_id: &str,
+        _time_min: &str,
+        _time_max: &str,
+        _time_zone: &str,
+    ) -> CalendarResult<Vec<BusyInterval>> {
+        Ok(Vec::new())
+    }
 
     async fn fetch_guest_availability(
         &self,
         emails: &[String],
-        time_min: &str,
-        time_max: &str,
-        time_zone: &str,
-    ) -> Vec<AttendeeAvailability>;
+        _time_min: &str,
+        _time_max: &str,
+        _time_zone: &str,
+    ) -> Vec<AttendeeAvailability> {
+        emails
+            .iter()
+            .map(|email| AttendeeAvailability {
+                email: email.clone(),
+                busy: Vec::new(),
+                checked: false,
+            })
+            .collect()
+    }
 
     /// `calendar_id: None` reads the account's primary calendar.
     async fn fetch_meeting_count_events(
@@ -423,51 +478,330 @@ pub trait CalendarProvider: Send + Sync {
         time_min: &str,
         time_max: &str,
         time_zone: &str,
-    ) -> Result<Vec<MeetingCountEvent>, String>;
+    ) -> CalendarResult<Vec<MeetingCountEvent>>;
 
     async fn fetch_events_created_between(
         &self,
-        account_id: &str,
-        calendar_ids: &[String],
-        created_min: &str,
-        created_max: &str,
-        time_zone: &str,
-    ) -> Result<Vec<CreatedEvent>, String>;
+        _account_id: &str,
+        _calendar_ids: &[String],
+        _created_min: &str,
+        _created_max: &str,
+        _time_zone: &str,
+    ) -> CalendarResult<Vec<CreatedEvent>> {
+        Ok(Vec::new())
+    }
 
     async fn find_invitation(
         &self,
-        account_id: &str,
-        uid: &str,
-    ) -> Result<Option<ScheduleEvent>, String>;
+        _account_id: &str,
+        _uid: &str,
+    ) -> CalendarResult<Option<ScheduleEvent>> {
+        Ok(None)
+    }
 
     async fn validate_rescheduling_event(
         &self,
-        calendar_id: &str,
-        event_id: &str,
-    ) -> Result<(), String>;
+        _calendar_id: &str,
+        _event_id: &str,
+    ) -> CalendarResult<()> {
+        Err(CalendarError::Unsupported(
+            "This calendar provider does not support rescheduling events.".into(),
+        ))
+    }
 
     async fn fetch_series_recurrence(
         &self,
-        calendar_id: &str,
-        series_id: &str,
-    ) -> Result<Vec<String>, String>;
+        _calendar_id: &str,
+        _series_id: &str,
+    ) -> CalendarResult<Vec<String>> {
+        Ok(Vec::new())
+    }
 
     /// `calendar_id: None` searches the account's primary calendar.
     async fn search_event_locations(
         &self,
-        account_id: &str,
-        calendar_id: Option<&str>,
-        query: &str,
-    ) -> Result<Vec<LocationUse>, String>;
+        _account_id: &str,
+        _calendar_id: Option<&str>,
+        _query: &str,
+    ) -> CalendarResult<Vec<LocationUse>> {
+        Ok(Vec::new())
+    }
 }
 
 /// The provider for a connected account of `kind`, holding `auth`.
 pub fn provider_for(
     kind: CalendarProviderKind,
-    auth: OAuthCredential,
-) -> Result<Arc<dyn CalendarProvider>, String> {
-    match kind {
-        CalendarProviderKind::Google => Ok(Arc::new(google::GoogleCalendarProvider::new(auth))),
-        CalendarProviderKind::Microsoft => Err("Microsoft Calendar is not yet supported.".into()),
+    auth: CalendarAuth,
+) -> CalendarResult<Arc<dyn CalendarProvider>> {
+    match (kind, auth) {
+        (CalendarProviderKind::Google, CalendarAuth::OAuth(auth)) => {
+            Ok(Arc::new(google::GoogleCalendarProvider::new(auth)))
+        }
+        (CalendarProviderKind::Microsoft, _) => Err(CalendarError::Unsupported(
+            "Microsoft Calendar is not yet supported.".into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::Tokens;
+
+    fn credential() -> OAuthCredential {
+        OAuthCredential::in_memory_for_test(
+            "https://example.com/token",
+            Tokens {
+                access_token: "test-token".into(),
+                refresh_token: None,
+                expires_at: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn calendar_error_variants_report_reconnect_and_unsupported() {
+        let reauth = CalendarError::ReauthenticationRequired("invalid_grant".into());
+        assert!(reauth.needs_reconnect());
+        assert!(!reauth.is_unsupported());
+        assert_eq!(reauth.message(), "invalid_grant");
+        assert_eq!(reauth.to_string(), "invalid_grant");
+        assert_eq!(String::from(reauth.clone()), "invalid_grant");
+        assert_eq!(crate::AppError::from(reauth).to_string(), "invalid_grant");
+
+        let transient: CalendarError = AccessTokenError::Transient("offline".into()).into();
+        assert_eq!(transient, CalendarError::Transient("offline".into()));
+        assert!(!transient.needs_reconnect());
+        assert!(!transient.is_unsupported());
+
+        let from_reauth: CalendarError =
+            AccessTokenError::ReauthenticationRequired("invalid_grant".into()).into();
+        assert_eq!(
+            from_reauth,
+            CalendarError::ReauthenticationRequired("invalid_grant".into())
+        );
+        assert!(from_reauth.needs_reconnect());
+
+        let unsupported = CalendarError::Unsupported("nope".into());
+        assert!(unsupported.is_unsupported());
+        assert!(!unsupported.needs_reconnect());
+        assert_eq!(unsupported.message(), "nope");
+
+        let not_found = CalendarError::NotFound("missing".into());
+        assert!(!not_found.needs_reconnect());
+        assert!(!not_found.is_unsupported());
+        assert_eq!(not_found.message(), "missing");
+
+        let other: CalendarError = "401 Unauthorized".into();
+        assert_eq!(other, CalendarError::Other("401 Unauthorized".into()));
+        assert!(!other.needs_reconnect());
+        let other_owned: CalendarError = String::from("boom").into();
+        assert_eq!(other_owned, CalendarError::Other("boom".into()));
+    }
+
+    /// A read-only provider in the shape of a WebCal feed: only the
+    /// required reads are implemented, everything else is the default.
+    struct ReadOnlyProvider;
+
+    #[async_trait]
+    impl CalendarProvider for ReadOnlyProvider {
+        fn kind(&self) -> CalendarProviderKind {
+            CalendarProviderKind::Microsoft
+        }
+
+        fn capabilities(&self) -> CalendarCapabilities {
+            CalendarCapabilities {
+                writable: false,
+                supports_rsvp: false,
+                supports_following_delete: false,
+                supports_guest_availability: false,
+                supports_created_between: false,
+                supports_location_search: false,
+                auto_holiday_feeds: false,
+            }
+        }
+
+        async fn list_calendar_options(
+            &self,
+            _account_id: &str,
+        ) -> CalendarResult<Vec<CalendarOption>> {
+            Ok(Vec::new())
+        }
+
+        async fn fetch_schedule(
+            &self,
+            _account_id: &str,
+            _calendar_ids: &[String],
+            _time_min: &str,
+            _time_max: &str,
+            _time_zone: &str,
+        ) -> CalendarResult<Vec<ScheduleEvent>> {
+            Ok(Vec::new())
+        }
+
+        async fn fetch_event(
+            &self,
+            _account_id: &str,
+            _calendar_id: &str,
+            _schedule_id: &str,
+        ) -> CalendarResult<ScheduleEvent> {
+            Err(CalendarError::Other("no such event".into()))
+        }
+
+        async fn fetch_freebusy(
+            &self,
+            _account_id: &str,
+            _calendar_ids: Option<&[String]>,
+            _time_min: &str,
+            _time_max: &str,
+            _time_zone: &str,
+            _drive_time_buffer_minutes: u32,
+        ) -> CalendarResult<FreeBusyResult> {
+            Ok(FreeBusyResult {
+                busy: Vec::new(),
+                checked_calendar_count: 0,
+                unchecked_calendar_ids: Vec::new(),
+                errors: Vec::new(),
+            })
+        }
+
+        async fn fetch_meeting_count_events(
+            &self,
+            _account_id: &str,
+            _calendar_id: Option<&str>,
+            _time_min: &str,
+            _time_max: &str,
+            _time_zone: &str,
+        ) -> CalendarResult<Vec<MeetingCountEvent>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn defaults_refuse_writes_and_answer_optional_reads_empty() {
+        let provider = ReadOnlyProvider;
+        assert!(!provider.is_holiday_calendar("anything"));
+        assert!(!provider.capabilities().writable);
+
+        let create = CreateCalendarEventRequest {
+            account_id: "feed@example.com".into(),
+            calendar_id: "feed".into(),
+            title: "Planning".into(),
+            start: "2099-09-21T09:00:00Z".into(),
+            end: "2099-09-21T10:00:00Z".into(),
+            all_day: false,
+            location: String::new(),
+            description: String::new(),
+            attendees: Vec::new(),
+            source_message_id: None,
+            source_task_id: None,
+            source_plan_key: None,
+            source_sender: None,
+        };
+        let created = provider.create_event(&create).await.unwrap_err();
+        assert!(matches!(created, CalendarError::Unsupported(_)));
+        assert!(created.is_unsupported());
+
+        let update = UpdateCalendarEventRequest {
+            account_id: "feed@example.com".into(),
+            calendar_id: "feed".into(),
+            event_id: "feed:evt".into(),
+            title: "Planning".into(),
+            start: "2099-09-21T09:00:00Z".into(),
+            end: "2099-09-21T10:00:00Z".into(),
+            all_day: false,
+            location: String::new(),
+            description: String::new(),
+            attendees: Vec::new(),
+            scope: Default::default(),
+        };
+        assert!(provider
+            .update_event(&update)
+            .await
+            .unwrap_err()
+            .is_unsupported());
+        assert!(provider
+            .delete_event("feed", "feed:evt", EventDeleteScope::Instance)
+            .await
+            .unwrap_err()
+            .is_unsupported());
+        assert!(provider
+            .update_response("feed@example.com", "feed", "feed:evt", "accepted")
+            .await
+            .unwrap_err()
+            .is_unsupported());
+        assert!(provider
+            .validate_rescheduling_event("feed", "feed:evt")
+            .await
+            .unwrap_err()
+            .is_unsupported());
+
+        assert!(provider
+            .fetch_holiday_busy(
+                "feed",
+                "2099-09-21T00:00:00Z",
+                "2099-09-22T00:00:00Z",
+                "UTC"
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(provider
+            .fetch_events_created_between(
+                "feed@example.com",
+                &["feed".into()],
+                "2099-09-21T00:00:00Z",
+                "2099-09-22T00:00:00Z",
+                "UTC",
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(provider
+            .fetch_series_recurrence("feed", "feed:series")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(provider
+            .search_event_locations("feed@example.com", None, "Room")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(provider
+            .find_invitation("feed@example.com", "uid-1")
+            .await
+            .unwrap()
+            .is_none());
+
+        let guests = provider
+            .fetch_guest_availability(
+                &["a@example.com".into(), "b@example.com".into()],
+                "2099-09-21T00:00:00Z",
+                "2099-09-22T00:00:00Z",
+                "UTC",
+            )
+            .await;
+        assert_eq!(guests.len(), 2);
+        assert_eq!(guests[0].email, "a@example.com");
+        assert!(guests
+            .iter()
+            .all(|guest| !guest.checked && guest.busy.is_empty()));
+    }
+
+    #[test]
+    fn provider_for_refuses_microsoft_as_unsupported() {
+        let result = provider_for(
+            CalendarProviderKind::Microsoft,
+            CalendarAuth::OAuth(credential()),
+        );
+        assert!(matches!(
+            result,
+            Err(CalendarError::Unsupported(ref message)) if message == "Microsoft Calendar is not yet supported."
+        ));
+        let google = provider_for(
+            CalendarProviderKind::Google,
+            CalendarAuth::OAuth(credential()),
+        );
+        assert_eq!(google.unwrap().kind(), CalendarProviderKind::Google);
     }
 }

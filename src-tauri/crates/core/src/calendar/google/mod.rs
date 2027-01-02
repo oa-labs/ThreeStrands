@@ -30,11 +30,11 @@ use async_trait::async_trait;
 use crate::models::{AttendeeAvailability, CalendarProviderKind};
 
 pub(crate) use super::{
-    normalize_source_domain, normalize_source_sender, source_domain_from_sender, CalendarListError,
-    CalendarProvider, CreatedEvent, FreeBusyResult, LocationUse, MeetingCountAttendee,
-    MeetingCountEvent, MAX_EVENT_ATTENDEES, MAX_EXTENDED_PROPERTY_VALUE_BYTES,
-    SOURCE_DOMAIN_PROPERTY, SOURCE_MESSAGE_PROPERTY, SOURCE_PLAN_PROPERTY, SOURCE_SENDER_PROPERTY,
-    SOURCE_TASK_PROPERTY,
+    normalize_source_domain, normalize_source_sender, source_domain_from_sender,
+    CalendarCapabilities, CalendarError, CalendarProvider, CalendarResult, CreatedEvent,
+    FreeBusyResult, LocationUse, MeetingCountEvent, MAX_EVENT_ATTENDEES,
+    MAX_EXTENDED_PROPERTY_VALUE_BYTES, SOURCE_DOMAIN_PROPERTY, SOURCE_MESSAGE_PROPERTY,
+    SOURCE_PLAN_PROPERTY, SOURCE_SENDER_PROPERTY, SOURCE_TASK_PROPERTY,
 };
 
 const CALENDAR_LIST_URL: &str = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
@@ -249,19 +249,14 @@ impl From<GoogleMeetingCountEvent> for MeetingCountEvent {
         Self {
             id: event.id,
             ical_uid: event.ical_uid,
-            status: event.status,
-            transparency: event.transparency,
-            event_type: event.event_type,
             start_date_time: event.start.and_then(|start| start.date_time),
             end_date_time: event.end.and_then(|end| end.date_time),
-            attendees: event
-                .attendees
-                .into_iter()
-                .map(|attendee| MeetingCountAttendee {
-                    is_self: attendee.is_self,
-                    response_status: attendee.response_status,
-                })
-                .collect(),
+            cancelled: event.status.as_deref() == Some("cancelled"),
+            transparent: event.transparency.as_deref() == Some("transparent"),
+            non_meeting_type: !matches!(event.event_type.as_deref(), None | Some("default")),
+            self_declined: event.attendees.iter().any(|attendee| {
+                attendee.is_self && attendee.response_status.as_deref() == Some("declined")
+            }),
         }
     }
 }
@@ -283,7 +278,7 @@ async fn fetch_meeting_count_pages(
     time_min: &str,
     time_max: &str,
     time_zone: &str,
-) -> Result<Vec<MeetingCountEvent>, String> {
+) -> CalendarResult<Vec<MeetingCountEvent>> {
     let mut page_token = None;
     let mut seen_tokens = std::collections::HashSet::new();
     let mut events = Vec::new();
@@ -298,7 +293,7 @@ async fn fetch_meeting_count_pages(
             request = request.query(&[("pageToken", token)]);
         }
         let page: GoogleMeetingCountEvents =
-            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+            checked_json(request.send().await.map_err(transport_error)?).await?;
         events.extend(page.items.into_iter().map(MeetingCountEvent::from));
         match page.next_page_token.filter(|token| !token.is_empty()) {
             None => return Ok(events),
@@ -319,11 +314,8 @@ pub async fn fetch_meeting_count_events(
     time_min: &str,
     time_max: &str,
     time_zone: &str,
-) -> Result<Vec<MeetingCountEvent>, String> {
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<Vec<MeetingCountEvent>> {
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let url = events_url(calendar_id)?.ok_or("Calendar has no ID")?;
     fetch_meeting_count_pages(
         &calendar_client()?,
@@ -511,6 +503,26 @@ struct GoogleEventTime {
     date_time: Option<String>,
 }
 
+/// A request that never reached Google: transport failures and timeouts
+/// are transient, never a reason to reconnect.
+fn transport_error(error: reqwest::Error) -> CalendarError {
+    CalendarError::Transient(error.to_string())
+}
+
+/// The error for a non-success HTTP status, keeping the exact message the
+/// caller built. Rate limits and server faults are transient, a missing
+/// calendar or event is not found, and everything else (including a
+/// transient API 401) is `Other`, so it never forces a reconnect.
+fn calendar_error_for_status(status: reqwest::StatusCode, message: String) -> CalendarError {
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        CalendarError::Transient(message)
+    } else if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+        CalendarError::NotFound(message)
+    } else {
+        CalendarError::Other(message)
+    }
+}
+
 fn calendar_client() -> Result<reqwest::Client, String> {
     crate::http_client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -522,8 +534,8 @@ fn calendar_client() -> Result<reqwest::Client, String> {
 pub async fn list_calendar_options(
     auth: OAuthCredential,
     account_id: &str,
-) -> Result<Vec<CalendarOption>, CalendarListError> {
-    let access_token = auth.access_token().await.map_err(CalendarListError::from)?;
+) -> CalendarResult<Vec<CalendarOption>> {
+    let access_token = auth.access_token().await.map_err(CalendarError::from)?;
     let entries =
         fetch_calendar_list_pages(&calendar_client()?, &access_token, CALENDAR_LIST_URL).await?;
     Ok(calendar_options(entries, account_id))
@@ -533,7 +545,7 @@ async fn fetch_calendar_list_pages(
     client: &reqwest::Client,
     token: &str,
     url: &str,
-) -> Result<Vec<GoogleCalendarListEntry>, String> {
+) -> CalendarResult<Vec<GoogleCalendarListEntry>> {
     let max_results = MAX_SCHEDULE_EVENTS.to_string();
     let mut entries = Vec::new();
     let mut page_token = None;
@@ -550,7 +562,7 @@ async fn fetch_calendar_list_pages(
             request = request.query(&[("pageToken", token)]);
         }
         let page: GoogleCalendarList =
-            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+            checked_json(request.send().await.map_err(transport_error)?).await?;
         entries.extend(page.items);
         match page.next_page_token.filter(|token| !token.is_empty()) {
             None => return Ok(entries),
@@ -585,13 +597,10 @@ fn calendar_options(
 pub async fn create_event(
     auth: OAuthCredential,
     request: &CreateCalendarEventRequest,
-) -> Result<ScheduleEvent, String> {
+) -> CalendarResult<ScheduleEvent> {
     let url = events_url(&request.calendar_id)?
         .ok_or_else(|| "Choose a calendar for the event".to_string())?;
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let response = calendar_client()?
         .post(url)
         .bearer_auth(&token)
@@ -599,14 +608,14 @@ pub async fn create_event(
         .json(&create_body(request))
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         return Err("Calendar write access was denied. Reconnect this calendar account in Settings to grant event access.".into());
     }
     let event: GoogleEvent = checked_json(response).await?;
     normalize_events(vec![event], &request.account_id, &request.calendar_id, true)
         .into_iter().next()
-        .ok_or_else(|| "Google created an event but did not return its details. Refresh the calendar before trying again.".to_string())
+        .ok_or_else(|| "Google created an event but did not return its details. Refresh the calendar before trying again.".into())
 }
 
 pub async fn fetch_schedule(
@@ -616,11 +625,8 @@ pub async fn fetch_schedule(
     time_min: &str,
     time_max: &str,
     time_zone: &str,
-) -> Result<Vec<ScheduleEvent>, String> {
-    let access_token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<Vec<ScheduleEvent>> {
+    let access_token = auth.access_token().await.map_err(CalendarError::from)?;
     let max_results = MAX_SCHEDULE_EVENTS.to_string();
     let client = calendar_client()?;
     let mut schedule = Vec::new();
@@ -641,7 +647,7 @@ pub async fn fetch_schedule(
             ])
             .send()
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(transport_error)?;
         let events: GoogleEvents = checked_json(response).await?;
         let writable = writable_access_role(&events.access_role);
         schedule.extend(normalize_events(
@@ -745,7 +751,7 @@ async fn fetch_updated_pages(
     url: url::Url,
     created_min: &str,
     time_zone: &str,
-) -> Result<(Vec<GoogleEvent>, bool), String> {
+) -> CalendarResult<(Vec<GoogleEvent>, bool)> {
     let max_results = MAX_SCHEDULE_EVENTS.to_string();
     let mut page_token: Option<String> = None;
     let mut seen = std::collections::HashSet::new();
@@ -764,7 +770,7 @@ async fn fetch_updated_pages(
             request = request.query(&[("pageToken", token)]);
         }
         let page: GoogleUpdatedEvents =
-            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+            checked_json(request.send().await.map_err(transport_error)?).await?;
         writable = writable_access_role(&page.access_role);
         // Stubs for deleted or cancelled events have no start; skip them.
         events.extend(
@@ -794,11 +800,8 @@ pub async fn fetch_events_created_between(
     created_min: &str,
     created_max: &str,
     time_zone: &str,
-) -> Result<Vec<CreatedEvent>, String> {
-    let access_token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<Vec<CreatedEvent>> {
+    let access_token = auth.access_token().await.map_err(CalendarError::from)?;
     let client = calendar_client()?;
     let mut meetings = Vec::new();
     for calendar_id in calendar_ids {
@@ -828,14 +831,11 @@ pub async fn find_invitation(
     auth: OAuthCredential,
     account_id: &str,
     uid: &str,
-) -> Result<Option<ScheduleEvent>, String> {
+) -> CalendarResult<Option<ScheduleEvent>> {
     let Some(url) = events_url(account_id)? else {
         return Ok(None);
     };
-    let access_token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+    let access_token = auth.access_token().await.map_err(CalendarError::from)?;
     fetch_invitation(&calendar_client()?, &access_token, url, account_id, uid).await
 }
 
@@ -845,7 +845,7 @@ async fn fetch_invitation(
     url: url::Url,
     account_id: &str,
     uid: &str,
-) -> Result<Option<ScheduleEvent>, String> {
+) -> CalendarResult<Option<ScheduleEvent>> {
     let response = client
         .get(url)
         .bearer_auth(access_token)
@@ -857,7 +857,7 @@ async fn fetch_invitation(
         ])
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     Ok(invitation_from(checked_json(response).await?, account_id))
 }
 
@@ -873,14 +873,11 @@ pub async fn validate_rescheduling_event(
     auth: OAuthCredential,
     calendar_id: &str,
     event_id: &str,
-) -> Result<(), String> {
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<()> {
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let url = event_url(calendar_id, google_event_id(calendar_id, event_id)?)?;
     let event = owned_event(&calendar_client()?, &token, &url).await?;
-    validate_rescheduling_resource(&event)
+    validate_rescheduling_resource(&event).map_err(CalendarError::from)
 }
 
 /// Reads a series master's recurrence lines so the editor can summarize the
@@ -891,11 +888,8 @@ pub async fn fetch_series_recurrence(
     auth: OAuthCredential,
     calendar_id: &str,
     series_id: &str,
-) -> Result<Vec<String>, String> {
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<Vec<String>> {
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let url = event_url(calendar_id, google_event_id(calendar_id, series_id)?)?;
     let event: serde_json::Value = checked_json(
         calendar_client()?
@@ -903,10 +897,10 @@ pub async fn fetch_series_recurrence(
             .bearer_auth(&token)
             .send()
             .await
-            .map_err(|error| error.to_string())?,
+            .map_err(transport_error)?,
     )
     .await?;
-    recurrence_lines(&event)
+    recurrence_lines(&event).map_err(CalendarError::from)
 }
 
 fn events_url(calendar_id: &str) -> Result<Option<url::Url>, String> {
@@ -944,15 +938,12 @@ pub async fn update_response(
     calendar_id: &str,
     schedule_id: &str,
     response_status: &str,
-) -> Result<ScheduleEvent, String> {
+) -> CalendarResult<ScheduleEvent> {
     if !matches!(response_status, "accepted" | "declined" | "tentative") {
         return Err("Choose Yes, No, or Maybe".into());
     }
     let url = event_url(calendar_id, google_event_id(calendar_id, schedule_id)?)?;
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let client = calendar_client()?;
     let current: GoogleEvent = checked_json(
         client
@@ -960,7 +951,7 @@ pub async fn update_response(
             .bearer_auth(&token)
             .send()
             .await
-            .map_err(|error| error.to_string())?,
+            .map_err(transport_error)?,
     )
     .await?;
     let email = current
@@ -987,7 +978,7 @@ pub async fn update_response(
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         return Err("Calendar write access was denied. Reconnect this calendar account in Settings to grant event access.".into());
     }
@@ -1033,14 +1024,14 @@ async fn owned_event(
     client: &reqwest::Client,
     token: &str,
     url: &url::Url,
-) -> Result<serde_json::Value, String> {
+) -> CalendarResult<serde_json::Value> {
     let current: serde_json::Value = checked_json(
         client
             .get(url.clone())
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|error| error.to_string())?,
+            .map_err(transport_error)?,
     )
     .await?;
     if !organized_by_self(&current) {
@@ -1130,35 +1121,29 @@ pub async fn fetch_event(
     account_id: &str,
     calendar_id: &str,
     schedule_id: &str,
-) -> Result<ScheduleEvent, String> {
+) -> CalendarResult<ScheduleEvent> {
     let url = event_url(calendar_id, google_event_id(calendar_id, schedule_id)?)?;
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let event: GoogleEvent = checked_json(
         calendar_client()?
             .get(url)
             .bearer_auth(&token)
             .send()
             .await
-            .map_err(|error| error.to_string())?,
+            .map_err(transport_error)?,
     )
     .await?;
     normalize_events(vec![event], account_id, calendar_id, true)
         .into_iter()
         .next()
-        .ok_or_else(|| "Google returned an event without a start or end.".to_string())
+        .ok_or_else(|| "Google returned an event without a start or end.".into())
 }
 
 pub async fn update_event(
     auth: OAuthCredential,
     request: &UpdateCalendarEventRequest,
-) -> Result<ScheduleEvent, String> {
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<ScheduleEvent> {
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let client = calendar_client()?;
     let base = events_url(&request.calendar_id)?
         .ok_or_else(|| "Choose a calendar for the event".to_string())?;
@@ -1175,7 +1160,7 @@ async fn update_event_at(
     base: &url::Url,
     instance_url: &url::Url,
     request: &UpdateCalendarEventRequest,
-) -> Result<ScheduleEvent, String> {
+) -> CalendarResult<ScheduleEvent> {
     if request.scope == EventChangeScope::Instance {
         let current = owned_event(client, token, instance_url).await?;
         return patch_event(
@@ -1214,7 +1199,7 @@ async fn patch_event(
     patch: serde_json::Value,
     account_id: &str,
     calendar_id: &str,
-) -> Result<ScheduleEvent, String> {
+) -> CalendarResult<ScheduleEvent> {
     let response = client
         .patch(url.clone())
         .bearer_auth(token)
@@ -1222,7 +1207,7 @@ async fn patch_event(
         .json(&patch)
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         return Err("Calendar write access was denied. Reconnect this calendar account in Settings to grant event access.".into());
     }
@@ -1231,8 +1216,7 @@ async fn patch_event(
         .into_iter()
         .next()
         .ok_or_else(|| {
-            "Google saved the event but did not return its details. Refresh the calendar."
-                .to_string()
+            "Google saved the event but did not return its details. Refresh the calendar.".into()
         })
 }
 
@@ -1249,7 +1233,7 @@ async fn patch_master_recurrence(
     token: &str,
     url: &url::Url,
     recurrence: Vec<String>,
-) -> Result<(), String> {
+) -> CalendarResult<()> {
     let response = client
         .patch(url.clone())
         .bearer_auth(token)
@@ -1257,7 +1241,7 @@ async fn patch_master_recurrence(
         .json(&serde_json::json!({ "recurrence": recurrence }))
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     let status = response.status();
     if status.is_success() {
         return Ok(());
@@ -1267,7 +1251,10 @@ async fn patch_master_recurrence(
     }
     let body = response.text().await.unwrap_or_default();
     eprintln!("Google Calendar request failed with {status}: {body}");
-    Err(format!("Google Calendar request failed ({status})."))
+    Err(calendar_error_for_status(
+        status,
+        format!("Google Calendar request failed ({status})."),
+    ))
 }
 
 async fn delete_remaining_following_instances(
@@ -1277,7 +1264,7 @@ async fn delete_remaining_following_instances(
     master_url: &url::Url,
     time_min: &str,
     cutoff: &OriginalStart,
-) -> Result<(), String> {
+) -> CalendarResult<()> {
     let instances_url = event_instances_url(master_url)?;
     let mut page_token: Option<String> = None;
     for _ in 0..MAX_FOLLOWING_INSTANCE_PAGES {
@@ -1289,7 +1276,7 @@ async fn delete_remaining_following_instances(
             request = request.query(&[("pageToken", token_value.as_str())]);
         }
         let page: serde_json::Value =
-            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+            checked_json(request.send().await.map_err(transport_error)?).await?;
         let items = page
             .get("items")
             .and_then(serde_json::Value::as_array)
@@ -1339,11 +1326,8 @@ pub async fn delete_event(
     calendar_id: &str,
     schedule_id: &str,
     scope: EventDeleteScope,
-) -> Result<Option<String>, String> {
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<Option<String>> {
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let client = calendar_client()?;
     let base =
         events_url(calendar_id)?.ok_or_else(|| "Choose a calendar for the event".to_string())?;
@@ -1358,7 +1342,7 @@ async fn delete_event_at(
     base: &url::Url,
     instance_url: &url::Url,
     scope: EventDeleteScope,
-) -> Result<Option<String>, String> {
+) -> CalendarResult<Option<String>> {
     match scope {
         EventDeleteScope::Instance => {
             owned_event(client, token, instance_url).await?;
@@ -1402,14 +1386,14 @@ async fn delete_event_at(
     }
 }
 
-async fn delete_at(client: &reqwest::Client, token: &str, url: &url::Url) -> Result<(), String> {
+async fn delete_at(client: &reqwest::Client, token: &str, url: &url::Url) -> CalendarResult<()> {
     let response = client
         .delete(url.clone())
         .bearer_auth(token)
         .query(&[("sendUpdates", "all")])
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     let status = response.status();
     // Gone means another device already deleted it, which is the outcome asked for.
     if status.is_success() || status == reqwest::StatusCode::GONE {
@@ -1420,19 +1404,31 @@ async fn delete_at(client: &reqwest::Client, token: &str, url: &url::Url) -> Res
     }
     let body = response.text().await.unwrap_or_default();
     eprintln!("Google Calendar request failed with {status}: {body}");
-    Err(format!("Google Calendar request failed ({status})."))
+    Err(calendar_error_for_status(
+        status,
+        format!("Google Calendar request failed ({status})."),
+    ))
 }
 
 async fn checked_json<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
-) -> Result<T, String> {
+) -> CalendarResult<T> {
     if response.status().is_success() {
-        return response.json().await.map_err(|error| error.to_string());
+        return response.json().await.map_err(|error| {
+            if error.is_decode() {
+                CalendarError::Other(error.to_string())
+            } else {
+                transport_error(error)
+            }
+        });
     }
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     eprintln!("Google Calendar request failed with {status}: {body}");
-    Err(format!("Google Calendar request failed ({status})."))
+    Err(calendar_error_for_status(
+        status,
+        format!("Google Calendar request failed ({status})."),
+    ))
 }
 
 /// A non-blank private tag; shared properties are visible to every guest and never count.
@@ -1559,10 +1555,23 @@ impl CalendarProvider for GoogleCalendarProvider {
         CalendarProviderKind::Google
     }
 
-    async fn list_calendar_options(
-        &self,
-        account_id: &str,
-    ) -> Result<Vec<CalendarOption>, CalendarListError> {
+    fn capabilities(&self) -> CalendarCapabilities {
+        CalendarCapabilities {
+            writable: true,
+            supports_rsvp: true,
+            supports_following_delete: true,
+            supports_guest_availability: true,
+            supports_created_between: true,
+            supports_location_search: true,
+            auto_holiday_feeds: true,
+        }
+    }
+
+    fn is_holiday_calendar(&self, id: &str) -> bool {
+        freebusy::is_holiday_calendar(id)
+    }
+
+    async fn list_calendar_options(&self, account_id: &str) -> CalendarResult<Vec<CalendarOption>> {
         list_calendar_options(self.auth.clone(), account_id).await
     }
 
@@ -1573,7 +1582,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         time_min: &str,
         time_max: &str,
         time_zone: &str,
-    ) -> Result<Vec<ScheduleEvent>, String> {
+    ) -> CalendarResult<Vec<ScheduleEvent>> {
         fetch_schedule(
             self.auth.clone(),
             account_id,
@@ -1590,21 +1599,21 @@ impl CalendarProvider for GoogleCalendarProvider {
         account_id: &str,
         calendar_id: &str,
         schedule_id: &str,
-    ) -> Result<ScheduleEvent, String> {
+    ) -> CalendarResult<ScheduleEvent> {
         fetch_event(self.auth.clone(), account_id, calendar_id, schedule_id).await
     }
 
     async fn create_event(
         &self,
         request: &CreateCalendarEventRequest,
-    ) -> Result<ScheduleEvent, String> {
+    ) -> CalendarResult<ScheduleEvent> {
         create_event(self.auth.clone(), request).await
     }
 
     async fn update_event(
         &self,
         request: &UpdateCalendarEventRequest,
-    ) -> Result<ScheduleEvent, String> {
+    ) -> CalendarResult<ScheduleEvent> {
         update_event(self.auth.clone(), request).await
     }
 
@@ -1613,7 +1622,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         calendar_id: &str,
         schedule_id: &str,
         scope: EventDeleteScope,
-    ) -> Result<Option<String>, String> {
+    ) -> CalendarResult<Option<String>> {
         delete_event(self.auth.clone(), calendar_id, schedule_id, scope).await
     }
 
@@ -1623,7 +1632,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         calendar_id: &str,
         schedule_id: &str,
         response_status: &str,
-    ) -> Result<ScheduleEvent, String> {
+    ) -> CalendarResult<ScheduleEvent> {
         update_response(
             self.auth.clone(),
             account_id,
@@ -1642,7 +1651,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         time_max: &str,
         time_zone: &str,
         drive_time_buffer_minutes: u32,
-    ) -> Result<FreeBusyResult, String> {
+    ) -> CalendarResult<FreeBusyResult> {
         // Google has no account-wide freebusy: the account address is its
         // primary calendar, so `None` defaults to that one calendar.
         let owned;
@@ -1670,7 +1679,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         time_min: &str,
         time_max: &str,
         time_zone: &str,
-    ) -> Result<Vec<BusyInterval>, String> {
+    ) -> CalendarResult<Vec<BusyInterval>> {
         freebusy::fetch_holiday_busy(
             self.auth.clone(),
             calendar_id,
@@ -1699,7 +1708,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         time_min: &str,
         time_max: &str,
         time_zone: &str,
-    ) -> Result<Vec<MeetingCountEvent>, String> {
+    ) -> CalendarResult<Vec<MeetingCountEvent>> {
         fetch_meeting_count_events(
             self.auth.clone(),
             calendar_id.unwrap_or(account_id),
@@ -1717,7 +1726,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         created_min: &str,
         created_max: &str,
         time_zone: &str,
-    ) -> Result<Vec<CreatedEvent>, String> {
+    ) -> CalendarResult<Vec<CreatedEvent>> {
         fetch_events_created_between(
             self.auth.clone(),
             account_id,
@@ -1733,7 +1742,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         &self,
         account_id: &str,
         uid: &str,
-    ) -> Result<Option<ScheduleEvent>, String> {
+    ) -> CalendarResult<Option<ScheduleEvent>> {
         find_invitation(self.auth.clone(), account_id, uid).await
     }
 
@@ -1741,7 +1750,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         &self,
         calendar_id: &str,
         event_id: &str,
-    ) -> Result<(), String> {
+    ) -> CalendarResult<()> {
         validate_rescheduling_event(self.auth.clone(), calendar_id, event_id).await
     }
 
@@ -1749,7 +1758,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         &self,
         calendar_id: &str,
         series_id: &str,
-    ) -> Result<Vec<String>, String> {
+    ) -> CalendarResult<Vec<String>> {
         fetch_series_recurrence(self.auth.clone(), calendar_id, series_id).await
     }
 
@@ -1758,7 +1767,7 @@ impl CalendarProvider for GoogleCalendarProvider {
         account_id: &str,
         calendar_id: Option<&str>,
         query: &str,
-    ) -> Result<Vec<LocationUse>, String> {
+    ) -> CalendarResult<Vec<LocationUse>> {
         locations::search_event_locations(
             self.auth.clone(),
             calendar_id.unwrap_or(account_id),

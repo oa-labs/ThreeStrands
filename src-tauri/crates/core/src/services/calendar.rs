@@ -37,22 +37,23 @@ pub fn resolve_calendar_provider(
     auth_config: &auth::AuthConfig,
     database: &Database,
     email: &str,
-) -> Result<Arc<dyn calendar::CalendarProvider>, String> {
+) -> calendar::CalendarResult<Arc<dyn calendar::CalendarProvider>> {
     let provider = database
         .get_calendar_account(email)
         .map_err(|error| error.to_string())?
         .map(|account| account.provider)
         .unwrap_or_else(|| "google".to_string());
-    let kind = models::CalendarProviderKind::parse(&provider)
-        .ok_or_else(|| format!("Unknown calendar provider '{provider}'"))?;
+    let kind = models::CalendarProviderKind::parse(&provider).ok_or_else(|| {
+        calendar::CalendarError::Other(format!("Unknown calendar provider '{provider}'"))
+    })?;
     match kind {
         models::CalendarProviderKind::Google => {
             let credential = resolve_calendar_credential(auth_config, database, email)?;
-            calendar::provider_for(kind, credential)
+            calendar::provider_for(kind, calendar::CalendarAuth::OAuth(credential))
         }
-        models::CalendarProviderKind::Microsoft => {
-            Err("Microsoft Calendar is not yet supported.".into())
-        }
+        models::CalendarProviderKind::Microsoft => Err(calendar::CalendarError::Unsupported(
+            "Microsoft Calendar is not yet supported.".into(),
+        )),
     }
 }
 
@@ -80,13 +81,23 @@ async fn resolve_provider_task(
     auth_config: &auth::AuthConfig,
     database: &Arc<Database>,
     email: &str,
-) -> Result<Arc<dyn calendar::CalendarProvider>, String> {
+) -> calendar::CalendarResult<Arc<dyn calendar::CalendarProvider>> {
     let auth_config = auth_config.clone();
     let database = database.clone();
     let email = email.to_string();
-    crate::run_database_task(move || resolve_calendar_provider(&auth_config, &database, &email))
-        .await
-        .map_err(|error| error.to_string())
+    // The task's own failure flattens to `AppError` inside
+    // `run_database_task`, so the typed result rides inside an `Ok` to
+    // keep its variant (reauthentication, unsupported) intact.
+    let result = crate::run_database_task(
+        move || -> Result<calendar::CalendarResult<Arc<dyn calendar::CalendarProvider>>, String> {
+            Ok(resolve_calendar_provider(&auth_config, &database, &email))
+        },
+    )
+    .await;
+    match result {
+        Ok(provider) => provider,
+        Err(error) => Err(calendar::CalendarError::Other(error.to_string())),
+    }
 }
 
 /// [`connected_calendar_accounts`] on a blocking thread, for async callers.
@@ -186,13 +197,13 @@ impl From<String> for CalendarOptionsError {
     }
 }
 
-impl From<calendar::CalendarListError> for CalendarOptionsError {
-    fn from(error: calendar::CalendarListError) -> Self {
+impl From<calendar::CalendarError> for CalendarOptionsError {
+    fn from(error: calendar::CalendarError) -> Self {
         match error {
-            calendar::CalendarListError::ReauthenticationRequired(message) => {
+            calendar::CalendarError::ReauthenticationRequired(message) => {
                 Self::ReauthenticationRequired(message)
             }
-            calendar::CalendarListError::Other(message) => Self::Other(AppError::from(message)),
+            other => Self::Other(AppError::from(other)),
         }
     }
 }
@@ -295,7 +306,7 @@ async fn optional_holiday_busy(
 ) -> Vec<Result<Vec<BusyInterval>, String>> {
     let provider = match resolve_provider_task(auth_config, database, email).await {
         Ok(provider) => provider,
-        Err(error) => return vec![Err(error)],
+        Err(error) => return vec![Err(error.to_string())],
     };
     let options = match provider.list_calendar_options(email).await {
         Ok(options) => options,
@@ -304,12 +315,13 @@ async fn optional_holiday_busy(
     let mut results = Vec::new();
     for option in options
         .into_iter()
-        .filter(|option| calendar::is_holiday_calendar(&option.id))
+        .filter(|option| provider.is_holiday_calendar(&option.id))
     {
         results.push(
             provider
                 .fetch_holiday_busy(&option.id, start, end, zone)
-                .await,
+                .await
+                .map_err(|error| error.to_string()),
         );
     }
     results
@@ -356,6 +368,34 @@ async fn calendar_names(
     calendar_labels(&options, email, ids)
 }
 
+/// The label for an account's primary calendar: its display name when the
+/// calendar list names a primary, otherwise the account address. A
+/// provider whose primary ID is opaque (never the address) still resolves
+/// through the `primary` flag.
+fn primary_calendar_label(options: &[CalendarOption], email: &str) -> String {
+    match options.iter().find(|option| option.primary) {
+        Some(primary) => format!("{} ({email})", primary.name),
+        None => email.to_string(),
+    }
+}
+
+/// [`primary_calendar_label`] for one account, reading its calendar list;
+/// an unreadable list falls back to the account address.
+async fn primary_calendar_name(
+    auth_config: &auth::AuthConfig,
+    database: &Arc<Database>,
+    email: &str,
+) -> String {
+    let options = match resolve_provider_task(auth_config, database, email).await {
+        Ok(provider) => provider
+            .list_calendar_options(email)
+            .await
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    primary_calendar_label(&options, email)
+}
+
 fn calendar_labels(options: &[CalendarOption], email: &str, ids: &[String]) -> Vec<String> {
     ids.iter()
         .map(|id| {
@@ -385,9 +425,6 @@ pub async fn freebusy_coverage(
         unchecked: Vec::new(),
         errors: Vec::new(),
     };
-    if !auth_config.has_calendar_oauth() {
-        return Ok(coverage);
-    }
     for account in connected_accounts_task(auth_config, &database).await? {
         let provider = match resolve_provider_task(auth_config, &database, &account.email).await {
             Ok(provider) => provider,
@@ -415,14 +452,21 @@ pub async fn freebusy_coverage(
                 time_zone,
                 drive_time_buffer_minutes
             ),
-            optional_holiday_busy(
-                auth_config,
-                &database,
-                &account.email,
-                time_min,
-                time_max,
-                time_zone
-            ),
+            async {
+                if provider.capabilities().auto_holiday_feeds {
+                    optional_holiday_busy(
+                        auth_config,
+                        &database,
+                        &account.email,
+                        time_min,
+                        time_max,
+                        time_zone,
+                    )
+                    .await
+                } else {
+                    Vec::new()
+                }
+            },
         );
         include_optional_holidays(&mut coverage, holidays);
         match result {
@@ -453,10 +497,14 @@ pub async fn freebusy_coverage(
             }
             Err(error) => {
                 // With no explicit selection the provider checked the
-                // primary calendar, whose ID is the account address.
-                let fallback = vec![account.email.clone()];
-                let ids = calendar_ids.as_ref().unwrap_or(&fallback);
-                let names = calendar_names(auth_config, &database, &account.email, ids).await;
+                // primary calendar; name it through the calendar list so
+                // an opaque primary ID still resolves to its display name.
+                let names = match &calendar_ids {
+                    Some(ids) => calendar_names(auth_config, &database, &account.email, ids).await,
+                    None => {
+                        vec![primary_calendar_name(auth_config, &database, &account.email).await]
+                    }
+                };
                 coverage
                     .errors
                     .extend(names.iter().map(|name| format!("{name}: {error}")));
@@ -523,9 +571,6 @@ async fn daily_meeting_counts(
             );
         }
     };
-    if !auth_config.has_calendar_oauth() {
-        return (Vec::new(), Vec::new());
-    }
     // A search starting this afternoon still counts this morning's meetings.
     let (time_min, time_max) = whole_local_days(time_min, time_max, zone)
         .unwrap_or_else(|| (time_min.to_string(), time_max.to_string()));
@@ -572,19 +617,24 @@ async fn daily_meeting_counts(
             {
                 Ok(mut fetched) => events.append(&mut fetched),
                 Err(error) => {
-                    let label_id = calendar_id.unwrap_or(&account.email);
-                    log::warn!(target: "availability", "daily meeting count for calendar {label_id} could not be read: {error}");
-                    let names = calendar_names(
-                        auth_config,
-                        database,
-                        &account.email,
-                        std::slice::from_ref(label_id),
-                    )
-                    .await;
-                    errors.push(format!(
-                        "{}: {error}",
-                        names.first().map_or(label_id.as_str(), String::as_str)
-                    ));
+                    // With no explicit calendar the provider read the
+                    // primary calendar; name it through the calendar list
+                    // so an opaque primary ID still resolves.
+                    let label = match calendar_id {
+                        Some(id) => {
+                            let names = calendar_names(
+                                auth_config,
+                                database,
+                                &account.email,
+                                std::slice::from_ref(id),
+                            )
+                            .await;
+                            names.first().cloned().unwrap_or_else(|| id.clone())
+                        }
+                        None => primary_calendar_name(auth_config, database, &account.email).await,
+                    };
+                    log::warn!(target: "availability", "daily meeting count for calendar {label} could not be read: {error}");
+                    errors.push(format!("{label}: {error}"));
                 }
             }
         }
@@ -1357,6 +1407,35 @@ mod calendar_tests {
     }
 
     #[test]
+    fn primary_calendar_label_resolves_opaque_primary_id_and_falls_back_to_email() {
+        // A provider whose primary calendar ID is opaque, never the
+        // account address, still names its primary through the flag.
+        let options = vec![CalendarOption {
+            id: "AAMkPrimary".into(),
+            account_id: "me@example.com".into(),
+            name: "Me".into(),
+            primary: true,
+            selected: false,
+            availability_selected: false,
+            writable: true,
+        }];
+        assert_eq!(
+            primary_calendar_label(&options, "me@example.com"),
+            "Me (me@example.com)"
+        );
+        assert_eq!(
+            primary_calendar_label(&[], "me@example.com"),
+            "me@example.com"
+        );
+        let mut no_primary = options;
+        no_primary[0].primary = false;
+        assert_eq!(
+            primary_calendar_label(&no_primary, "me@example.com"),
+            "me@example.com"
+        );
+    }
+
+    #[test]
     fn failed_calendar_labels_distinguish_accounts_and_fall_back_to_ids() {
         let options = options();
         assert_eq!(
@@ -1408,7 +1487,10 @@ mod calendar_tests {
         let err = resolve_calendar_provider(&no_google, &database, "exchange@example.com")
             .err()
             .expect("unknown provider must fail");
-        assert_eq!(err, "Unknown calendar provider 'exchange'");
+        assert_eq!(
+            err,
+            crate::calendar::CalendarError::Other("Unknown calendar provider 'exchange'".into())
+        );
 
         // Microsoft fails as unsupported before Google OAuth lookup.
         database
@@ -1426,7 +1508,13 @@ mod calendar_tests {
         let err = resolve_calendar_provider(&no_google, &database, "outlook@example.com")
             .err()
             .expect("microsoft provider must fail");
-        assert_eq!(err, "Microsoft Calendar is not yet supported.");
+        assert_eq!(
+            err,
+            crate::calendar::CalendarError::Unsupported(
+                "Microsoft Calendar is not yet supported.".into()
+            )
+        );
+        assert!(err.is_unsupported());
     }
 
     #[test]
