@@ -160,6 +160,7 @@ export function CalendarWeekView({
   onOpenSettings,
   onCreated,
   mailAccountIds = [],
+  ownAccountEmails = [...accounts.map(({ email }) => email), ...mailAccountIds],
   taskAccountIds,
   onOpenThread = () => {},
   onOpenNote,
@@ -188,6 +189,8 @@ export function CalendarWeekView({
   onNotice?(notice: Notice): void;
   active?: boolean;
   mailAccountIds?: string[];
+  /** All local account addresses, including those outside the active Mail scope. */
+  ownAccountEmails?: readonly string[];
   /** Accounts whose tasks the Open tasks rail shows: mail and calendar owners. Defaults to `mailAccountIds`. */
   taskAccountIds?: string[];
   onOpenThread?(id: string): void;
@@ -265,10 +268,6 @@ export function CalendarWeekView({
     requestAnimationFrame(() => prepareButton.current?.focus());
   };
   useWorkspaceCommands("calendar", { ...(preparingSelected ? { "meetings.closePrepare": closePreparation } : {}) }, active);
-  const prepareAgendaEvent = (event: ScheduleEvent) => {
-    openAgendaEvent(event);
-    preparation?.onChange(preparationKey(event));
-  };
   const openAgendaEvent = (event: ScheduleEvent) => {
     focusAgendaDetails.current = true;
     eventTrigger.current = null;
@@ -643,7 +642,7 @@ export function CalendarWeekView({
               {onAddNote && isPreparable(selectedEvent) ? <EventNoteAction key={`${selectedEvent.accountId}:${selectedEvent.calendarId}:${selectedEvent.id}`} occurrence={meetingEventReference(selectedEvent)!} onActivate={() => onAddNote(selectedEvent)} /> : null}
               {isPreparable(selectedEvent) ? <RecordMeetingButton key={`record:${selectedEvent.accountId}:${selectedEvent.calendarId}:${selectedEvent.id}`} event={selectedEvent} /> : null}
             </>} />
-          <EventViewer key={`${selectedEvent.accountId}:${selectedEvent.calendarId}:${selectedEvent.id}`} embedded event={selectedEvent} calendarLabel={eventCalendarLabel(selectedEvent, calendars)} onDismiss={() => {
+          <EventViewer key={`${selectedEvent.accountId}:${selectedEvent.calendarId}:${selectedEvent.id}`} embedded event={selectedEvent} calendarLabel={eventCalendarLabel(selectedEvent, calendars) ?? selectedEvent.accountId} onDismiss={() => {
             setSelectedEvent(null);
             if (!eventTrigger.current) document.getElementById("workspace-Meeting-context")?.focus();
           }} onUpdated={setSelectedEvent} />
@@ -654,7 +653,9 @@ export function CalendarWeekView({
             <WorkspaceRelatedContext target={{ kind: "meeting", event: selectedEvent }} accountIds={mailAccountIds} onOpenThread={onOpenThread} />
           </>}
         </> : <>
-          <CalendarAgenda today={today} calendars={calendars} onOpenEvent={openAgendaEvent} onAddNote={onAddNote} onPrepare={preparation ? prepareAgendaEvent : undefined} schedule={todayVisible ? { events, loading, error, reload, refresh } : undefined} />
+          <CalendarAgenda today={today} calendars={calendars} onOpenEvent={openAgendaEvent} onAddNote={onAddNote}
+            compactAccountEmails={ownAccountEmails}
+            schedule={todayVisible ? { events, loading, error, reload, refresh } : undefined} />
           <CalendarTasks
             tasks={openTasks}
             loading={tasksLoading}

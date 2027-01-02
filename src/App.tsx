@@ -1391,6 +1391,7 @@ export function App() {
             session={calendarSession}
             mailAccountIds={activeAccountId ? [activeAccountId] : accounts.map((account) => account.email)}
             taskAccountIds={activeAccountId ? [activeAccountId] : taskOwnerIds}
+            ownAccountEmails={taskOwnerIds}
             onOpenThread={jumpToThread}
             onOpenNote={openNote}
             onAddNote={(event) => { void openMeetingNote(event); }}
