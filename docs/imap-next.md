@@ -54,7 +54,7 @@ file tracks only what is currently incomplete, deferred, or queued next.
 | Gap | Status | Evidence and impact |
 | --- | --- | --- |
 | OAuth2 authentication (`XOAUTH2` / `OAUTHBEARER`) | Implemented for Microsoft 365 / Outlook.com; Google IMAP `XOAUTH2` deferred (CASA) | Microsoft Entra PKCE loopback flow, `OAUTHBEARER`/`XOAUTH2` wire plumbing in `connection.rs` and `smtp.rs`, dynamic `ImapAuthSource`, and `MicrosoftImapSetup.tsx` are implemented and verified against local stub OAuth + scripted TLS IMAP/SMTP servers. Live Entra registration verification remains a release gate. Google IMAP `XOAUTH2` reuse is deferred while public Google IMAP OAuth requires CASA verification for `https://mail.google.com/`. |
-| Scale and efficiency budgets (Stage 4 scripted-server workloads) | Not established | Core round-trip wins have landed, but repeatable scripted-server workloads recording command counts, fetched body bytes, duplicate acquisitions, and foreground progress — with numeric budgets — are not yet built. |
+| Scale and efficiency budgets (Stage 4 scripted-server workloads) | Slice 1 established; Slices 2–3 open | `WireTelemetry` instrumentation in the fake mailbox plus four numeric-budget workloads (no-change steady-state poll, overlapping labels + lazy attachments, bulk flag changes + pure arrivals, UIDVALIDITY reset) are established in `provider/tests/efficiency_budgets.rs`. Still open: large All Mail backfill with foreground progress, reconnect / sleep-wake / multi-account workloads, and live Dovecot CI. |
 | Live Dovecot integration tests in CI | Not in GitHub Actions | `docker/dovecot-test/` (`THREESTRANDS_IMAP_IT=1`) runs manually/locally only. Unit/scripted-server tests cover the same protocol paths, but live-server coverage depends on a local run. |
 | `QRESYNC` / `VANISHED` (RFC 7162) | Not used | `session.rs::capabilities` treats `QRESYNC` as implying `CONDSTORE` only; deletions are found via window-bounded `UID SEARCH` (skipped on pure arrivals). Gmail IMAP, iCloud Mail, and Proton Mail Bridge do not advertise `QRESYNC`, and `async-imap` does not wrap `VANISHED`. |
 | `OBJECTID` (RFC 8474) live `EMAILID` / `THREADID` | Namespace reserved; wire acquisition deferred | `identity.rs` reserves the `objectid-emailid` namespace; `fetch.rs` has only the pure parser; `provider/tests/identity_contract.rs` asserts `body.inputs.email_id == None` even when `OBJECTID` is advertised. |
@@ -78,6 +78,14 @@ In order:
   gains against regressions. Verify that no-change sync fetches no bodies,
   each body is fetched once per stable message unless invalidated, and INBOX
   work continues while older mail is acquired in bounded rounds.
+- Slice 1 is established: `WireTelemetry` in the fake mailbox
+  (`provider/tests/mod.rs`) plus the first four workloads in
+  `provider/tests/efficiency_budgets.rs` (no-change steady-state poll,
+  overlapping labels + All Mail dedup + lazy attachments, bulk flag changes +
+  pure arrivals, UIDVALIDITY reset) assert numeric budgets across Plain,
+  CondstoreListStatus, and GmailExt profiles. Slices 2–3 (large All Mail
+  backfill / foreground progress; warm-pool reconnect, sleep/wake,
+  multi-account) and live Dovecot CI remain open.
 - Wire the existing `docker/dovecot-test/` suite (`THREESTRANDS_IMAP_IT=1`) into
   GitHub Actions CI to catch live-server wire regressions automatically.
 

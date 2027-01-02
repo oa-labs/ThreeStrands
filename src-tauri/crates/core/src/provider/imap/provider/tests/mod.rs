@@ -154,6 +154,174 @@ impl FakeFolder {
 
 type CommandCounts = Arc<Mutex<std::collections::BTreeMap<String, (usize, usize, usize)>>>;
 
+/// Wire-level telemetry for the Stage 4 efficiency budgets
+/// (`tests/efficiency_budgets.rs`): every command the scripted server
+/// answers, the literal bytes it emits for whole-body / section / header
+/// fetches, and per-message acquisition ledgers so a duplicate body fetch
+/// is visible by stable-message key. Byte counters record EMITTED
+/// messages only — a mid-stream drop's truncated literal never counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WireTelemetry {
+    sessions_opened: usize,
+    enable_commands: usize,
+    list_plain_commands: usize,
+    list_status_commands: usize,
+    examine_commands: usize,
+    uid_search_commands: usize,
+    uid_search_all_commands: usize,
+    uid_fetch_flags_commands: usize,
+    uid_fetch_identity_commands: usize,
+    uid_fetch_size_commands: usize,
+    uid_fetch_bodystructure_commands: usize,
+    uid_fetch_body_full_commands: usize,
+    uid_fetch_body_part_commands: usize,
+    non_peek_body_commands: usize,
+    fetched_body_bytes: usize,
+    fetched_header_bytes: usize,
+    full_body_fetches_by_key: std::collections::BTreeMap<String, usize>,
+    part_fetches_by_key_section: std::collections::BTreeMap<(String, String), usize>,
+}
+
+impl WireTelemetry {
+    /// Total issued commands, excluding session opens and the two
+    /// violation-only sub-counters (`uid_search_all_commands` is already
+    /// inside `uid_search_commands`; `non_peek_body_commands` overlaps the
+    /// body buckets), so the total never double-counts.
+    fn total_commands(&self) -> usize {
+        self.enable_commands
+            + self.list_plain_commands
+            + self.list_status_commands
+            + self.examine_commands
+            + self.uid_search_commands
+            + self.uid_fetch_flags_commands
+            + self.uid_fetch_identity_commands
+            + self.uid_fetch_size_commands
+            + self.uid_fetch_bodystructure_commands
+            + self.uid_fetch_body_full_commands
+            + self.uid_fetch_body_part_commands
+    }
+    /// Whole-body fetches beyond the first for the same stable message.
+    fn duplicate_full_body_fetches(&self) -> usize {
+        self.full_body_fetches_by_key
+            .values()
+            .map(|count| count.saturating_sub(1))
+            .sum()
+    }
+    /// Section fetches beyond the first for the same (message, section).
+    fn duplicate_part_fetches(&self) -> usize {
+        self.part_fetches_by_key_section
+            .values()
+            .map(|count| count.saturating_sub(1))
+            .sum()
+    }
+    fn duplicate_body_acquisitions(&self) -> usize {
+        self.duplicate_full_body_fetches() + self.duplicate_part_fetches()
+    }
+    /// Fieldwise difference from an earlier snapshot; ledgers keep only
+    /// the per-key growth since `baseline`.
+    fn delta_since(&self, baseline: &WireTelemetry) -> WireTelemetry {
+        let sub = |a: usize, b: usize| a.saturating_sub(b);
+        let mut full = std::collections::BTreeMap::new();
+        for (key, count) in &self.full_body_fetches_by_key {
+            let delta = sub(
+                *count,
+                baseline
+                    .full_body_fetches_by_key
+                    .get(key)
+                    .copied()
+                    .unwrap_or(0),
+            );
+            if delta > 0 {
+                full.insert(key.clone(), delta);
+            }
+        }
+        let mut parts = std::collections::BTreeMap::new();
+        for (key, count) in &self.part_fetches_by_key_section {
+            let delta = sub(
+                *count,
+                baseline
+                    .part_fetches_by_key_section
+                    .get(key)
+                    .copied()
+                    .unwrap_or(0),
+            );
+            if delta > 0 {
+                parts.insert(key.clone(), delta);
+            }
+        }
+        WireTelemetry {
+            sessions_opened: sub(self.sessions_opened, baseline.sessions_opened),
+            enable_commands: sub(self.enable_commands, baseline.enable_commands),
+            list_plain_commands: sub(self.list_plain_commands, baseline.list_plain_commands),
+            list_status_commands: sub(self.list_status_commands, baseline.list_status_commands),
+            examine_commands: sub(self.examine_commands, baseline.examine_commands),
+            uid_search_commands: sub(self.uid_search_commands, baseline.uid_search_commands),
+            uid_search_all_commands: sub(
+                self.uid_search_all_commands,
+                baseline.uid_search_all_commands,
+            ),
+            uid_fetch_flags_commands: sub(
+                self.uid_fetch_flags_commands,
+                baseline.uid_fetch_flags_commands,
+            ),
+            uid_fetch_identity_commands: sub(
+                self.uid_fetch_identity_commands,
+                baseline.uid_fetch_identity_commands,
+            ),
+            uid_fetch_size_commands: sub(
+                self.uid_fetch_size_commands,
+                baseline.uid_fetch_size_commands,
+            ),
+            uid_fetch_bodystructure_commands: sub(
+                self.uid_fetch_bodystructure_commands,
+                baseline.uid_fetch_bodystructure_commands,
+            ),
+            uid_fetch_body_full_commands: sub(
+                self.uid_fetch_body_full_commands,
+                baseline.uid_fetch_body_full_commands,
+            ),
+            uid_fetch_body_part_commands: sub(
+                self.uid_fetch_body_part_commands,
+                baseline.uid_fetch_body_part_commands,
+            ),
+            non_peek_body_commands: sub(
+                self.non_peek_body_commands,
+                baseline.non_peek_body_commands,
+            ),
+            fetched_body_bytes: sub(self.fetched_body_bytes, baseline.fetched_body_bytes),
+            fetched_header_bytes: sub(self.fetched_header_bytes, baseline.fetched_header_bytes),
+            full_body_fetches_by_key: full,
+            part_fetches_by_key_section: parts,
+        }
+    }
+}
+
+/// The dedup-ledger key for a fake message: its Gmail message id when it
+/// has one, else its normalized Message-ID header, else its UID (unique
+/// only within one folder incarnation, so a UIDVALIDITY reset re-keys —
+/// matching the local store's own identity rules).
+fn fake_message_dedup_key(message: &FakeMessage) -> String {
+    if let Some(id) = message.gmail_message_id {
+        return format!("gmail:{id}");
+    }
+    let headers = message
+        .raw
+        .split_once("\r\n\r\n")
+        .map(|(headers, _)| headers)
+        .unwrap_or(&message.raw);
+    for line in headers.lines() {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("Message-ID") {
+                let normalized = super::super::identity::normalize_message_id(value);
+                if !normalized.is_empty() {
+                    return format!("mid:{normalized}");
+                }
+            }
+        }
+    }
+    format!("uid:{}", message.uid)
+}
+
 /// A tiny in-memory server with one or more named mailboxes, shared
 /// (Arc<Mutex>) so a test can mutate it (add mail, change a flag, expunge,
 /// move a message between folders) between polls and the next opened
@@ -192,6 +360,9 @@ struct FakeMailbox {
     /// Sessions opened against this mailbox, shared across clones (like
     /// `command_counts`) so a test can prove a cache hit opened none.
     session_opens: Arc<std::sync::atomic::AtomicUsize>,
+    /// Stage 4 wire telemetry, shared across clones so every spawned
+    /// server task records into the one ledger a test snapshots.
+    telemetry: Arc<Mutex<WireTelemetry>>,
 }
 
 impl FakeMailbox {
@@ -212,6 +383,7 @@ impl FakeMailbox {
             logout_stalls: false,
             logout_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             session_opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            telemetry: Arc::new(Mutex::new(WireTelemetry::default())),
         }
     }
     /// Ensure a folder exists at `uidvalidity`, returning a mutable handle.
@@ -234,6 +406,11 @@ impl FakeMailbox {
     fn add_to(&mut self, mailbox: &str, uidvalidity: u32, flags: &[&str], raw: &str) -> u32 {
         self.folder(mailbox, uidvalidity)
             .add_sized(flags, raw, None)
+    }
+    /// A snapshot of the wire telemetry accumulated across every session
+    /// opened against this mailbox so far.
+    fn telemetry(&self) -> WireTelemetry {
+        self.telemetry.lock().unwrap().clone()
     }
     /// The command counts seen for a mailbox so far.
     fn counts(&self, mailbox: &str) -> (usize, usize, usize) {
@@ -263,6 +440,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
     let list_log = mailbox.list_log.clone();
     let examine_log = mailbox.examine_log.clone();
     let fetch_log = mailbox.fetch_log.clone();
+    let telemetry = mailbox.telemetry.clone();
     let condstore = capabilities.iter().any(|cap| cap == "CONDSTORE");
     let task = tokio::spawn(async move {
         // RFC 7162: HIGHESTMODSEQ is reported once the client enabled CONDSTORE.
@@ -287,6 +465,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
             if upper.starts_with("LOGIN") {
                 reply(&mut server, &format!("{tag} OK logged in\r\n")).await;
             } else if upper == "ENABLE CONDSTORE" && condstore {
+                telemetry.lock().unwrap().enable_commands += 1;
                 condstore_enabled = true;
                 reply(
                     &mut server,
@@ -303,6 +482,14 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 )
                 .await;
             } else if upper.starts_with("LIST") {
+                {
+                    let mut t = telemetry.lock().unwrap();
+                    if upper.contains("RETURN (STATUS") {
+                        t.list_status_commands += 1;
+                    } else {
+                        t.list_plain_commands += 1;
+                    }
+                }
                 list_log.lock().unwrap().push(rest.to_string());
                 if list_fails {
                     reply(&mut server, &format!("{tag} NO LIST failed\r\n")).await;
@@ -371,6 +558,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                     reply(&mut server, &body).await;
                 }
             } else if upper.starts_with("EXAMINE") {
+                telemetry.lock().unwrap().examine_commands += 1;
                 // "EXAMINE <mailbox>" — select it. The name may be quoted.
                 let name = rest["EXAMINE".len().min(rest.len())..]
                     .trim()
@@ -419,6 +607,16 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 );
                 reply(&mut server, &body).await;
             } else if upper.starts_with("UID SEARCH") {
+                {
+                    let mut t = telemetry.lock().unwrap();
+                    t.uid_search_commands += 1;
+                    let query = rest["UID SEARCH".len().min(rest.len())..]
+                        .trim()
+                        .to_ascii_uppercase();
+                    if query == "ALL" || query.ends_with(" ALL") {
+                        t.uid_search_all_commands += 1;
+                    }
+                }
                 searched = true;
                 search_log
                     .lock()
@@ -483,6 +681,27 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                         entry.2 += 1;
                     }
                 }
+                {
+                    // Mutually exclusive FETCH bucket by payload kind; the
+                    // non-peek violation counter overlaps any bucket.
+                    let mut t = telemetry.lock().unwrap();
+                    if upper.replace("BODY.PEEK[", "").contains("BODY[") {
+                        t.non_peek_body_commands += 1;
+                    }
+                    if wants_body {
+                        t.uid_fetch_body_full_commands += 1;
+                    } else if wants_bodystructure || wants_header_full {
+                        t.uid_fetch_bodystructure_commands += 1;
+                    } else if !requested_sections.is_empty() {
+                        t.uid_fetch_body_part_commands += 1;
+                    } else if is_identity {
+                        t.uid_fetch_identity_commands += 1;
+                    } else if wants_size_only {
+                        t.uid_fetch_size_commands += 1;
+                    } else {
+                        t.uid_fetch_flags_commands += 1;
+                    }
+                }
                 if wants_body {
                     if let Some(text) = &folder.body_fetch_no {
                         reply(&mut server, &format!("{tag} NO {text}\r\n")).await;
@@ -525,19 +744,31 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                             }
                             body_fetches += 1;
                         }
+                        // Telemetry records only fully emitted messages:
+                        // the drop check above already ran, so anything
+                        // appended here reached the client whole.
+                        let mut emitted_body_bytes = 0usize;
+                        let mut emitted_header_bytes = 0usize;
+                        let mut emitted_sections: Vec<(String, usize)> = Vec::new();
+                        let mut emitted_full_body = false;
                         if wants_bodystructure || wants_header_full {
-                            out.push_str(&fetch_bodystructure_response(
+                            let (text, header_bytes) = fetch_bodystructure_response(
                                 seq as u32 + 1,
                                 message,
                                 wants_bodystructure,
                                 wants_header_full,
-                            ));
+                            );
+                            emitted_header_bytes = header_bytes;
+                            out.push_str(&text);
                         } else if !requested_sections.is_empty() {
-                            out.push_str(&fetch_sections_response(
+                            let (text, sections) = fetch_sections_response(
                                 seq as u32 + 1,
                                 message,
                                 &requested_sections,
-                            ));
+                            );
+                            emitted_body_bytes = sections.iter().map(|(_, len)| *len).sum();
+                            emitted_sections = sections;
+                            out.push_str(&text);
                         } else if wants_size_only {
                             let size = message.advertised_size.unwrap_or(message.raw.len());
                             out.push_str(&format!(
@@ -546,7 +777,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                                 message.uid
                             ));
                         } else {
-                            out.push_str(&fetch_response(
+                            let (text, body_bytes, header_bytes) = fetch_response(
                                 seq as u32 + 1,
                                 message,
                                 wants_body,
@@ -555,7 +786,26 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                                 upper.contains("X-GM-LABELS"),
                                 changed_since.is_some(),
                                 upper.contains("X-GM-THRID"),
-                            ));
+                            );
+                            emitted_body_bytes = body_bytes;
+                            emitted_header_bytes = header_bytes;
+                            emitted_full_body = wants_body;
+                            out.push_str(&text);
+                        }
+                        {
+                            let mut t = telemetry.lock().unwrap();
+                            t.fetched_body_bytes += emitted_body_bytes;
+                            t.fetched_header_bytes += emitted_header_bytes;
+                            if emitted_full_body {
+                                *t.full_body_fetches_by_key
+                                    .entry(fake_message_dedup_key(message))
+                                    .or_insert(0) += 1;
+                            }
+                            for (section, _) in &emitted_sections {
+                                *t.part_fetches_by_key_section
+                                    .entry((fake_message_dedup_key(message), section.clone()))
+                                    .or_insert(0) += 1;
+                            }
                         }
                     }
                 }
@@ -653,7 +903,8 @@ fn search_uids(query: &str, folder: &FakeFolder) -> Vec<u32> {
 
 /// Render one FETCH response line for a message. `wants_body` is the whole
 /// `BODY.PEEK[]` pass; `flags_only` is the FLAGS-only sweep; otherwise it
-/// is the identity pass.
+/// is the identity pass. Returns the wire text plus the emitted literal
+/// byte counts (whole-body bytes, header-block bytes) for telemetry.
 fn fetch_response(
     seq: u32,
     message: &FakeMessage,
@@ -663,7 +914,7 @@ fn fetch_response(
     wants_labels: bool,
     wants_modseq: bool,
     wants_thread: bool,
-) -> String {
+) -> (String, usize, usize) {
     let flags = message.flags.join(" ");
     let modseq = if wants_modseq {
         format!(" MODSEQ ({})", message.modseq)
@@ -704,16 +955,24 @@ fn fetch_response(
             .unwrap_or_default(),
     );
     if wants_body {
-        format!(
-            "* {seq} FETCH (UID {} BODY[]<0> {{{}}}\r\n{})\r\n",
-            message.uid,
+        (
+            format!(
+                "* {seq} FETCH (UID {} BODY[]<0> {{{}}}\r\n{})\r\n",
+                message.uid,
+                message.raw.len(),
+                message.raw
+            ),
             message.raw.len(),
-            message.raw
+            0,
         )
     } else if flags_only {
-        format!(
-            "* {seq} FETCH (UID {} {external}FLAGS ({}){labels}{modseq})\r\n",
-            message.uid, flags
+        (
+            format!(
+                "* {seq} FETCH (UID {} {external}FLAGS ({}){labels}{modseq})\r\n",
+                message.uid, flags
+            ),
+            0,
+            0,
         )
     } else {
         // Header fields block = the message's header section (up to the
@@ -750,13 +1009,18 @@ fn fetch_response(
             all_headers
         };
         let size = message.advertised_size.unwrap_or(message.raw.len());
-        format!(
-            "* {seq} FETCH (UID {} {external}FLAGS ({}){labels} RFC822.SIZE {} BODY[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)] {{{}}}\r\n{})\r\n",
-            message.uid,
-            flags,
-            size,
-            header_block.len(),
-            header_block
+        let header_bytes = header_block.len();
+        (
+            format!(
+                "* {seq} FETCH (UID {} {external}FLAGS ({}){labels} RFC822.SIZE {} BODY[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)] {{{}}}\r\n{})\r\n",
+                message.uid,
+                flags,
+                size,
+                header_bytes,
+                header_block
+            ),
+            0,
+            header_bytes,
         )
     }
 }
@@ -770,11 +1034,13 @@ struct FakeSource {
 #[async_trait]
 impl ImapSessionSource for FakeSource {
     async fn open(&self) -> ProviderResult<Box<dyn ImapSession>> {
-        self.mailbox
-            .lock()
-            .unwrap()
-            .session_opens
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mailbox = self.mailbox.lock().unwrap();
+            mailbox
+                .session_opens
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            mailbox.telemetry.lock().unwrap().sessions_opened += 1;
+        }
         let snapshot = self.mailbox.lock().unwrap().clone();
         let (client, _task) = spawn_server(snapshot);
         let session = async_imap::Client::new(client)
@@ -5659,6 +5925,7 @@ mod warm_pool;
 
 mod all_mail;
 mod condstore;
+mod efficiency_budgets;
 mod identity_contract;
 
 #[tokio::test]
@@ -6157,13 +6424,16 @@ fn render_bodystructure(message: &mail_parser::Message<'_>, idx: usize) -> Strin
     }
 }
 
+/// Returns the wire text plus the emitted `BODY[HEADER]` literal length
+/// (0 when no full-header literal was emitted) for telemetry.
 fn fetch_bodystructure_response(
     seq: u32,
     message: &FakeMessage,
     wants_bodystructure: bool,
     wants_header_full: bool,
-) -> String {
+) -> (String, usize) {
     let mut attrs = Vec::new();
+    let mut header_bytes = 0usize;
     attrs.push(format!("UID {}", message.uid));
     if wants_bodystructure && !message.omit_bodystructure {
         if let Some(corrupt) = &message.corrupt_bodystructure {
@@ -6183,13 +6453,17 @@ fn fetch_bodystructure_response(
             .split_once("\r\n\r\n")
             .map(|(h, _)| format!("{h}\r\n\r\n"))
             .unwrap_or_else(|| message.raw.clone());
+        header_bytes = all_headers.len();
         attrs.push(format!(
             "BODY[HEADER]<0> {{{}}}\r\n{}",
             all_headers.len(),
             all_headers
         ));
     }
-    format!("* {seq} FETCH ({})\r\n", attrs.join(" "))
+    (
+        format!("* {seq} FETCH ({})\r\n", attrs.join(" ")),
+        header_bytes,
+    )
 }
 
 fn resolve_fake_section<'a>(
@@ -6222,19 +6496,30 @@ fn resolve_fake_section<'a>(
         .get(part.offset_body as usize..part.offset_end as usize)
 }
 
-fn fetch_sections_response(seq: u32, message: &FakeMessage, sections: &[String]) -> String {
+/// Returns the wire text plus the `(section, emitted_len)` pair for every
+/// section literal actually emitted, for telemetry.
+fn fetch_sections_response(
+    seq: u32,
+    message: &FakeMessage,
+    sections: &[String],
+) -> (String, Vec<(String, usize)>) {
     let Some(parsed) = mail_parser::MessageParser::default().parse(message.raw.as_bytes()) else {
-        return format!("* {seq} FETCH (UID {})\r\n", message.uid);
+        return (
+            format!("* {seq} FETCH (UID {})\r\n", message.uid),
+            Vec::new(),
+        );
     };
     let mut attrs = vec![format!("UID {}", message.uid)];
+    let mut emitted = Vec::new();
     for section in sections {
         let components: Vec<usize> = section.split('.').filter_map(|t| t.parse().ok()).collect();
         if let Some(bytes) = resolve_fake_section(&parsed, &components) {
             let text = String::from_utf8_lossy(bytes);
+            emitted.push((section.clone(), bytes.len()));
             attrs.push(format!("BODY[{section}]<0> {{{}}}\r\n{text}", bytes.len()));
         }
     }
-    format!("* {seq} FETCH ({})\r\n", attrs.join(" "))
+    (format!("* {seq} FETCH ({})\r\n", attrs.join(" ")), emitted)
 }
 
 mod lazy_attachments;
