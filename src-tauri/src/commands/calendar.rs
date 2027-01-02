@@ -174,8 +174,8 @@ pub(crate) async fn add_calendar_account(
     let existing_provider = run_database_task(move || {
         Ok::<_, crate::db::DatabaseError>(
             database
-                .get_calendar_account(&email_for_check)?
-                .map(|account| account.provider),
+                .calendar_account_provider_and_client(&email_for_check)?
+                .map(|(provider, _)| provider),
         )
     })
     .await?;
@@ -250,10 +250,10 @@ pub(crate) async fn reconnect_calendar_account(
         let email_for_read = email.clone();
         let database = state.database.clone();
         run_database_task(move || -> AppResult<_> {
-            let account = database.get_calendar_account(&email_for_read)?;
+            let entry = database.calendar_account_provider_and_client(&email_for_read)?;
             Ok((
-                account.as_ref().map(|item| item.provider.clone()),
-                account.and_then(|item| item.oauth_client_id),
+                entry.as_ref().map(|(provider, _)| provider.clone()),
+                entry.and_then(|(_, client_id)| client_id),
             ))
         })
         .await?

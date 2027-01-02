@@ -64,6 +64,25 @@ impl Database {
         })
     }
 
+    /// Case-insensitive lookup of `(provider, oauth_client_id)`, matching
+    /// [`Self::adopt_calendar_account_with_provider`]'s identity check so
+    /// interactive OAuth guards refuse a cross-provider row before writing
+    /// a token regardless of email casing.
+    pub fn calendar_account_provider_and_client(
+        &self,
+        email: &str,
+    ) -> DbResult<Option<(String, Option<String>)>> {
+        self.with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT provider, oauth_client_id FROM calendar_accounts WHERE lower(email) = lower(?1)",
+                    [email],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
+    }
+
     pub fn adopt_calendar_account(&self, email: &str) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
@@ -982,6 +1001,30 @@ mod tests {
                 .unwrap()
                 .provider,
             "google"
+        );
+    }
+
+    #[test]
+    fn provider_and_client_lookup_ignores_email_case() {
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account_with_provider(
+                "User@Outlook.com",
+                CalendarProviderKind::Microsoft,
+                Some("ms-client"),
+            )
+            .unwrap();
+        assert_eq!(
+            database
+                .calendar_account_provider_and_client("user@outlook.com")
+                .unwrap(),
+            Some(("microsoft".to_string(), Some("ms-client".to_string())))
+        );
+        assert_eq!(
+            database
+                .calendar_account_provider_and_client("missing@outlook.com")
+                .unwrap(),
+            None
         );
     }
 }
