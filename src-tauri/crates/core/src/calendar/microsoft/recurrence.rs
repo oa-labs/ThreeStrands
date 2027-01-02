@@ -314,20 +314,44 @@ enum OriginalStart {
 }
 
 /// When the edited occurrence was originally scheduled, in the master's
-/// terms: the explicit original start when Graph sends one, else the
-/// occurrence's own start.
+/// terms: Graph's `originalStart` string (with its
+/// `originalStartTimeZone`) for an exception occurrence, else the
+/// occurrence's own `start`.
 fn original_start(
     instance: &serde_json::Value,
     all_day: bool,
     master_zone_tz: chrono_tz::Tz,
 ) -> Result<OriginalStart, String> {
-    let candidate = instance
-        .get("originalStartTime")
-        .filter(|value| value.is_object())
-        .or_else(|| instance.get("start").filter(|value| value.is_object()))
-        .ok_or_else(|| DOES_NOT_REPEAT.to_string())?;
-    let parsed: GraphDateTimeTimeZone =
-        serde_json::from_value(candidate.clone()).map_err(|_| DOES_NOT_REPEAT.to_string())?;
+    let parsed: GraphDateTimeTimeZone = if let Some(original) = instance
+        .get("originalStart")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let zone_name = instance
+            .get("originalStartTimeZone")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .or_else(|| {
+                instance
+                    .get("start")
+                    .and_then(|start| start.get("timeZone"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            });
+        GraphDateTimeTimeZone {
+            date_time: Some(original.to_string()),
+            time_zone: zone_name.map(str::to_string),
+        }
+    } else {
+        let candidate = instance
+            .get("start")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| DOES_NOT_REPEAT.to_string())?;
+        serde_json::from_value(candidate.clone()).map_err(|_| DOES_NOT_REPEAT.to_string())?
+    };
     if all_day {
         return graph_all_day_date(&parsed)
             .map(OriginalStart::Date)
@@ -455,8 +479,8 @@ pub(super) fn series_update_patch(
         "isAllDay": master_all_day,
         "attendees": merged_attendees(master_attendees, &request.attendees),
     });
-    if let Some(location) = trimmed_non_empty(Some(request.location.as_str())) {
-        patch["location"] = serde_json::json!({ "displayName": location });
-    }
+    // Always send the location: omitting a blank one would leave the
+    // old location in place instead of clearing it.
+    patch["location"] = serde_json::json!({ "displayName": request.location.trim() });
     Ok(patch)
 }

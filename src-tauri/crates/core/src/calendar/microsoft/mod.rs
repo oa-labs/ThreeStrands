@@ -293,7 +293,7 @@ fn windows_timezone_iana(name: &str) -> Option<&'static str> {
         "se asia standard time" => "Asia/Bangkok",
         "west asia standard time" => "Asia/Tashkent",
         "qyzylorda standard time" => "Asia/Qyzylorda",
-        "chaina standard time" | "china standard time" => "Asia/Shanghai",
+        "china standard time" => "Asia/Shanghai",
         "north asia standard time" => "Asia/Krasnoyarsk",
         "singapore standard time" => "Asia/Singapore",
         "w. mongolia standard time" => "Asia/Hovd",
@@ -326,11 +326,43 @@ fn windows_timezone_iana(name: &str) -> Option<&'static str> {
         "n. central asia standard time" => "Asia/Novosibirsk",
         "volgograd standard time" => "Europe/Volgograd",
         "saratov standard time" => "Europe/Saratov",
+        "alberta standard time" => "America/Edmonton",
+        "aleutian standard time" => "America/Adak",
+        "aus central w. standard time" => "Australia/Eucla",
+        "belarus standard time" => "Europe/Minsk",
+        "bougainville standard time" => "Pacific/Bougainville",
+        "british columbia standard time" => "America/Vancouver",
+        "central america standard time" => "America/Guatemala",
+        "central brazil standard time" | "central brazilian standard time" => "America/Cuiaba",
+        "cuba standard time" => "America/Havana",
+        "dateline standard time" => "Etc/GMT+12",
+        "easter island standard time" => "Pacific/Easter",
+        "haiti standard time" => "America/Port-au-Prince",
+        "lord howe standard time" => "Australia/Lord_Howe",
+        "magallanes standard time" => "America/Punta_Arenas",
+        "manitoba standard time" => "America/Winnipeg",
+        "marquesas standard time" => "Pacific/Marquesas",
+        "norfolk standard time" => "Pacific/Norfolk",
+        "north korea standard time" => "Asia/Pyongyang",
+        "omsk standard time" => "Asia/Omsk",
+        "pacific sa standard time" => "America/Santiago",
+        "russia time zone 10" => "Asia/Srednekolymsk",
+        "russia time zone 11" => "Asia/Kamchatka",
+        "saint pierre standard time" => "America/Miquelon",
+        "sao tome standard time" => "Africa/Sao_Tome",
+        "south sudan standard time" => "Africa/Juba",
+        "turks and caicos standard time" => "America/Grand_Turk",
+        "us eastern standard time" => "America/Indiana/Indianapolis",
+        "w. australia standard time" => "Australia/Perth",
+        "west bank standard time" => "Asia/Hebron",
         "utc-11" => "Pacific/Pago_Pago",
         "utc-12" => "Etc/GMT+12",
+        "utc-08" => "Etc/GMT+8",
+        "utc-09" => "Etc/GMT+9",
         "utc-02" => "Etc/GMT+2",
         "utc+12" => "Etc/GMT-12",
         "utc+13" => "Etc/GMT-13",
+        "utc+14" => "Pacific/Kiritimati",
         _ => return None,
     };
     Some(iana)
@@ -615,10 +647,12 @@ impl MicrosoftCalendarProvider {
     /// Runs one Graph request with the provider's retry policy: at most
     /// one token refresh after a 401 (a second 401 is `Other`, and a
     /// rejected refresh is `ReauthenticationRequired`), and at most two
-    /// retries after a 429 or 5xx, honoring a numeric `Retry-After` capped
-    /// at 30s and otherwise backing off 500ms then 1500ms. A successful
-    /// response is returned unread for [`checked_json`]; a 410 answering a
-    /// DELETE also counts as success, as on Google.
+    /// retries after a 429 (any method) or a 5xx (idempotent methods
+    /// only, so a POST never repeats after a possible commit), honoring
+    /// a numeric `Retry-After` capped at 30s and otherwise backing off
+    /// 500ms then 1500ms. A successful response is returned unread for
+    /// [`checked_json`]; a 410 answering a DELETE also counts as
+    /// success, as on Google.
     async fn execute(&self, request: &RequestSpec) -> CalendarResult<reqwest::Response> {
         let mut refreshed = false;
         let mut retries = 0_usize;
@@ -652,8 +686,17 @@ impl MicrosoftCalendarProvider {
                 self.auth.expire_access_token(&token);
                 continue;
             }
-            let retryable =
-                status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+            // A 429 rejects before processing, so it retries for every
+            // method. A 5xx may follow a server-side commit, so it
+            // retries only for idempotent methods (PATCH here sends the
+            // full editable fields); a POST create or RSVP must never
+            // repeat on 5xx.
+            let idempotent = request.method == reqwest::Method::GET
+                || request.method == reqwest::Method::HEAD
+                || request.method == reqwest::Method::DELETE
+                || request.method == reqwest::Method::PATCH;
+            let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || (status.is_server_error() && idempotent);
             if retryable && retries < 2 {
                 let delay =
                     retry_after_delay(response.headers()).unwrap_or_else(|| retry_backoff(retries));
@@ -1018,10 +1061,14 @@ fn normalize_event(
             end_date.format("%Y-%m-%d").to_string(),
         )
     } else {
-        (
-            convert_graph_datetime(start_value).ok()?,
-            convert_graph_datetime(end_value).ok()?,
-        )
+        let start = convert_graph_datetime(start_value).ok()?;
+        let end = convert_graph_datetime(end_value).ok()?;
+        let start_at = chrono::DateTime::parse_from_rfc3339(&start).ok()?;
+        let end_at = chrono::DateTime::parse_from_rfc3339(&end).ok()?;
+        if end_at <= start_at {
+            return None;
+        }
+        (start, end)
     };
     let attendees = event_people(event.organizer.as_ref(), &event.attendees, account_id);
     let response_status = event_response_status(&event);
@@ -1165,7 +1212,8 @@ fn create_attendees(requested: &[String]) -> Vec<serde_json::Value> {
 }
 
 /// The shared create/update body. `attendees` is already merged by the
-/// caller; a location is sent only when the request names one.
+/// caller; a location is sent only when the request names one (update
+/// callers overwrite it so a blank location clears the old one).
 fn event_body(
     title: &str,
     description: &str,
@@ -1262,7 +1310,7 @@ fn update_patch(
         .and_then(serde_json::Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    event_body(
+    let mut patch = event_body(
         &request.title,
         &request.description,
         &request.location,
@@ -1270,7 +1318,11 @@ fn update_patch(
         &request.end,
         request.all_day,
         merged_attendees(current_attendees, &request.attendees),
-    )
+    )?;
+    // Always send the location: omitting a blank one would leave the
+    // old location in place instead of clearing it.
+    patch["location"] = serde_json::json!({ "displayName": request.location.trim() });
+    Ok(patch)
 }
 
 /// The Graph ID of the series master an occurrence belongs to.
@@ -1355,18 +1407,34 @@ impl MicrosoftCalendarProvider {
             }
             let mut url = self.calendar_url(calendar_id)?;
             url.query_pairs_mut().append_pair("$select", "canEdit");
+            // A transient failure says nothing about writability, so it
+            // propagates like a reauthentication failure instead of
+            // caching the calendar as read-only.
             let can_edit = match self.execute(&RequestSpec::get(url, None)).await {
-                Ok(response) => checked_json::<GraphCalendar>(response)
-                    .await
-                    .map(|calendar| calendar.can_edit.unwrap_or(false)),
-                Err(error) => {
-                    if matches!(error, CalendarError::ReauthenticationRequired(_)) {
+                Ok(response) => match checked_json::<GraphCalendar>(response).await {
+                    Ok(calendar) => calendar.can_edit.unwrap_or(false),
+                    Err(error)
+                        if matches!(
+                            error,
+                            CalendarError::Transient(_)
+                                | CalendarError::ReauthenticationRequired(_)
+                        ) =>
+                    {
                         return Err(error);
                     }
-                    Ok(false)
+                    Err(_) => false,
+                },
+                Err(error)
+                    if matches!(
+                        error,
+                        CalendarError::Transient(_) | CalendarError::ReauthenticationRequired(_)
+                    ) =>
+                {
+                    return Err(error);
                 }
+                Err(_) => false,
             };
-            writable.insert(calendar_id.to_string(), can_edit.unwrap_or(false));
+            writable.insert(calendar_id.to_string(), can_edit);
         }
         Ok(writable)
     }
@@ -1379,6 +1447,9 @@ impl MicrosoftCalendarProvider {
         time_max: &str,
         time_zone: &str,
     ) -> CalendarResult<Vec<ScheduleEvent>> {
+        if !calendar_ids.iter().any(|id| !id.trim().is_empty()) {
+            return Ok(Vec::new());
+        }
         let writable = self.resolve_writable(account_id, calendar_ids).await?;
         let prefer = prefer_header(Some(time_zone), true);
         let mut schedule = Vec::new();
@@ -1627,10 +1698,6 @@ impl CalendarProvider for MicrosoftCalendarProvider {
         .await?;
         updated.response_status = Some(response_status.to_string());
         updated.can_respond = true;
-        updated.attendee_responses.insert(
-            account_id.trim().to_ascii_lowercase(),
-            response_status.to_string(),
-        );
         Ok(updated)
     }
 

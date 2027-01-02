@@ -234,6 +234,118 @@ fn timezone_conversion_refuses_unknown_and_gap_times() {
 }
 
 #[test]
+fn windows_timezone_table_covers_the_added_cldr_ids() {
+    let cases = [
+        ("US Eastern Standard Time", "America/Indiana/Indianapolis"),
+        ("Central America Standard Time", "America/Guatemala"),
+        ("Central Brazil Standard Time", "America/Cuiaba"),
+        ("Central Brazilian Standard Time", "America/Cuiaba"),
+        ("Pacific SA Standard Time", "America/Santiago"),
+        ("Easter Island Standard Time", "Pacific/Easter"),
+        ("UTC+14", "Pacific/Kiritimati"),
+        ("Alberta Standard Time", "America/Edmonton"),
+        ("Aleutian Standard Time", "America/Adak"),
+        ("Aus Central W. Standard Time", "Australia/Eucla"),
+        ("Belarus Standard Time", "Europe/Minsk"),
+        ("Bougainville Standard Time", "Pacific/Bougainville"),
+        ("British Columbia Standard Time", "America/Vancouver"),
+        ("Cuba Standard Time", "America/Havana"),
+        ("Dateline Standard Time", "Etc/GMT+12"),
+        ("Haiti Standard Time", "America/Port-au-Prince"),
+        ("Lord Howe Standard Time", "Australia/Lord_Howe"),
+        ("Magallanes Standard Time", "America/Punta_Arenas"),
+        ("Manitoba Standard Time", "America/Winnipeg"),
+        ("Marquesas Standard Time", "Pacific/Marquesas"),
+        ("Norfolk Standard Time", "Pacific/Norfolk"),
+        ("North Korea Standard Time", "Asia/Pyongyang"),
+        ("Omsk Standard Time", "Asia/Omsk"),
+        ("Russia Time Zone 10", "Asia/Srednekolymsk"),
+        ("Russia Time Zone 11", "Asia/Kamchatka"),
+        ("Saint Pierre Standard Time", "America/Miquelon"),
+        ("Sao Tome Standard Time", "Africa/Sao_Tome"),
+        ("South Sudan Standard Time", "Africa/Juba"),
+        ("Turks And Caicos Standard Time", "America/Grand_Turk"),
+        ("W. Australia Standard Time", "Australia/Perth"),
+        ("West Bank Standard Time", "Asia/Hebron"),
+        ("UTC-08", "Etc/GMT+8"),
+        ("UTC-09", "Etc/GMT+9"),
+    ];
+    for (windows, iana) in cases {
+        assert_eq!(windows_timezone_iana(windows), Some(iana), "{windows}");
+        assert_eq!(
+            windows_timezone_iana(&windows.to_ascii_uppercase()),
+            Some(iana),
+            "{windows}"
+        );
+        let expected_zone: chrono_tz::Tz = iana.parse().unwrap();
+        assert_eq!(
+            resolve_timezone(Some(windows)).unwrap(),
+            expected_zone,
+            "{windows}"
+        );
+        assert!(
+            convert_graph_datetime(&graph_time("2026-01-18T09:30:00", windows)).is_ok(),
+            "{windows}"
+        );
+    }
+    // The misspelled alias stays gone; the correct spelling resolves.
+    assert_eq!(windows_timezone_iana("chaina standard time"), None);
+    assert_eq!(
+        windows_timezone_iana("China Standard Time"),
+        Some("Asia/Shanghai")
+    );
+}
+
+#[test]
+fn timezone_conversion_handles_the_added_windows_names() {
+    let cases = [
+        (
+            "2026-01-18T09:30:00",
+            "US Eastern Standard Time",
+            "2026-01-18T09:30:00-05:00",
+        ),
+        (
+            "2026-07-18T09:30:00",
+            "US Eastern Standard Time",
+            "2026-07-18T09:30:00-04:00",
+        ),
+        (
+            "2026-01-18T09:30:00",
+            "Central America Standard Time",
+            "2026-01-18T09:30:00-06:00",
+        ),
+        (
+            "2026-01-18T09:30:00",
+            "Central Brazilian Standard Time",
+            "2026-01-18T09:30:00-04:00",
+        ),
+        (
+            "2026-01-18T09:30:00",
+            "Pacific SA Standard Time",
+            "2026-01-18T09:30:00-03:00",
+        ),
+        (
+            "2026-01-18T09:30:00",
+            "Easter Island Standard Time",
+            "2026-01-18T09:30:00-05:00",
+        ),
+        ("2026-01-18T09:30:00", "UTC+14", "2026-01-18T09:30:00+14:00"),
+        (
+            "2026-01-18T09:30:00",
+            "W. Australia Standard Time",
+            "2026-01-18T09:30:00+08:00",
+        ),
+    ];
+    for (date_time, zone, expected) in cases {
+        assert_eq!(
+            convert_graph_datetime(&graph_time(date_time, zone)).unwrap(),
+            expected,
+            "zone {zone}"
+        );
+    }
+}
+
+#[test]
 fn normalization_maps_a_timed_invitation() {
     let mut value = graph_event("evt1");
     value["subject"] = serde_json::json!("  Sprint review  ");
@@ -344,6 +456,21 @@ fn normalization_skips_cancelled_and_unusable_events() {
     let mut no_id = graph_event("noid");
     no_id.as_object_mut().unwrap().remove("id");
     assert!(normalized_opt(no_id, true).is_none());
+}
+
+#[test]
+fn normalization_skips_timed_events_ending_at_or_before_their_start() {
+    let mut zero = graph_event("zero");
+    zero["end"] =
+        serde_json::json!({ "dateTime": "2026-09-18T09:30:00", "timeZone": "America/New_York" });
+    assert!(normalized_opt(zero, true).is_none());
+
+    let mut backwards = graph_event("backwards");
+    backwards["end"] =
+        serde_json::json!({ "dateTime": "2026-09-18T09:00:00", "timeZone": "America/New_York" });
+    assert!(normalized_opt(backwards, true).is_none());
+
+    assert!(normalized_opt(graph_event("ok"), true).is_some());
 }
 
 #[test]
@@ -767,6 +894,93 @@ fn series_patch_refuses_all_day_switches_and_non_repeating_events() {
     assert_eq!(
         series_update_patch(&timed, &orphan, &master).unwrap_err(),
         "This event doesn't repeat."
+    );
+}
+
+#[test]
+fn update_patches_always_send_location_so_it_can_be_cleared() {
+    // Instance scope: a blank location still sends an empty displayName.
+    let mut instance_request = update_request(
+        "2026-09-19T15:00:00Z",
+        "2026-09-19T16:00:00Z",
+        false,
+        Vec::new(),
+        EventChangeScope::Instance,
+    );
+    instance_request.location = "   ".into();
+    let instance_patch = update_patch(&instance_request, &graph_event("evt1")).unwrap();
+    assert_eq!(
+        instance_patch["location"],
+        serde_json::json!({ "displayName": "" })
+    );
+
+    // Series scope: the same clearing goes to the master patch.
+    let mut series_request = update_request(
+        "2026-11-06T15:00:00Z",
+        "2026-11-06T16:00:00Z",
+        false,
+        Vec::new(),
+        EventChangeScope::Series,
+    );
+    series_request.location = "".into();
+    let series_patch =
+        series_update_patch(&series_request, &series_instance(), &series_master()).unwrap();
+    assert_eq!(
+        series_patch["location"],
+        serde_json::json!({ "displayName": "" })
+    );
+
+    // Create still omits a blank location, and trims a named one.
+    let mut blank_create = create_request("2026-09-18T13:30:00Z", "2026-09-18T14:00:00Z", false);
+    blank_create.location = "  ".into();
+    let blank_body = create_body(&blank_create).unwrap();
+    assert!(blank_body.get("location").is_none(), "{blank_body}");
+    let named_body = create_body(&create_request(
+        "2026-09-18T13:30:00Z",
+        "2026-09-18T14:00:00Z",
+        false,
+    ))
+    .unwrap();
+    assert_eq!(
+        named_body["location"],
+        serde_json::json!({ "displayName": "Room 4B" })
+    );
+}
+
+#[test]
+fn series_patch_uses_graph_original_start_for_exception_occurrences() {
+    let master = serde_json::json!({
+        "id": "master1", "isAllDay": false, "isOrganizer": true,
+        "start": { "dateTime": "2026-10-01T09:00:00", "timeZone": "America/New_York" },
+        "end": { "dateTime": "2026-10-01T10:00:00", "timeZone": "America/New_York" },
+        "attendees": []
+    });
+    // The occurrence was moved from Nov 5 to Nov 6; Graph reports the
+    // move in `start` but keeps the original slot in `originalStart`.
+    let instance = serde_json::json!({
+        "id": "occ1", "seriesMasterId": "master1", "isOrganizer": true,
+        "start": { "dateTime": "2026-11-06T09:00:00", "timeZone": "America/New_York" },
+        "end": { "dateTime": "2026-11-06T10:00:00", "timeZone": "America/New_York" },
+        "originalStart": "2026-11-05T09:00:00",
+        "originalStartTimeZone": "America/New_York"
+    });
+    // Editing the exception to Nov 7 shifts the master by two days from
+    // the original slot (Nov 5), not one day from the moved start.
+    let request = update_request(
+        "2026-11-07T15:00:00Z",
+        "2026-11-07T16:00:00Z",
+        false,
+        Vec::new(),
+        EventChangeScope::Series,
+    );
+    let patch = series_update_patch(&request, &instance, &master).unwrap();
+    assert_eq!(
+        patch["start"],
+        serde_json::json!({ "dateTime": "2026-10-03T10:00:00", "timeZone": "America/New_York" })
+    );
+    assert_eq!(
+        patch["end"],
+        serde_json::json!({ "dateTime": "2026-10-03T11:00:00", "timeZone": "America/New_York" })
     );
 }
 
@@ -1805,8 +2019,13 @@ async fn update_response_accepts_declines_and_maybes_from_the_snapshot() {
     assert_eq!(accepted.response_status.as_deref(), Some("accepted"));
     assert!(accepted.can_respond);
     assert_eq!(accepted.title, "Planning");
+    // Self's RSVP lives in response_status, never in attendee_responses.
+    assert!(!accepted.attendee_responses.contains_key(ACCOUNT));
     assert_eq!(
-        accepted.attendee_responses.get(ACCOUNT).map(String::as_str),
+        accepted
+            .attendee_responses
+            .get("lead@example.com")
+            .map(String::as_str),
         Some("accepted")
     );
 
@@ -1816,10 +2035,7 @@ async fn update_response_accepts_declines_and_maybes_from_the_snapshot() {
         .unwrap();
     assert_eq!(declined.response_status.as_deref(), Some("declined"));
     assert_eq!(declined.id, "cal:evt1");
-    assert_eq!(
-        declined.attendee_responses.get(ACCOUNT).map(String::as_str),
-        Some("declined")
-    );
+    assert!(!declined.attendee_responses.contains_key(ACCOUNT));
 
     let tentative = provider
         .update_response(ACCOUNT, CALENDAR, "cal:evt1", "tentative")
@@ -2709,5 +2925,445 @@ async fn http_write_403_asks_for_a_reconnect() {
             "Calendar write access was denied. Reconnect this calendar account in Settings to grant event access."
                 .into()
         )
+    );
+}
+
+#[tokio::test]
+async fn post_retries_429_but_not_5xx() {
+    let cases: Vec<(StatusCode, usize, Vec<Duration>)> = vec![
+        (StatusCode::SERVICE_UNAVAILABLE, 1, Vec::new()),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            3,
+            vec![Duration::from_millis(500), Duration::from_millis(1500)],
+        ),
+    ];
+    for (status, expected_hits, expected_waits) in cases {
+        let hits = Arc::new(Mutex::new(0_usize));
+        let counter = hits.clone();
+        let handler = move |Json(_body): Json<serde_json::Value>| {
+            let counter = counter.clone();
+            async move {
+                *counter.lock().unwrap() += 1;
+                (status, Json(serde_json::json!({})))
+            }
+        };
+        let router = Router::new().route(
+            "/v1.0/me/calendars/cal/events",
+            axum::routing::post(handler),
+        );
+        let (origin, server) = crate::test_util::serve(router).await;
+        let provider = test_provider(&origin);
+        let error = provider
+            .create_event(&create_request(
+                "2026-09-18T13:30:00Z",
+                "2026-09-18T14:00:00Z",
+                false,
+            ))
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(
+            matches!(error, CalendarError::Transient(_)),
+            "{status}: {error:?}"
+        );
+        assert_eq!(*hits.lock().unwrap(), expected_hits, "{status}");
+        assert_eq!(recorded_waits(&provider), expected_waits, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn patch_and_delete_retry_5xx_up_to_the_cap() {
+    // PATCH (instance update): the ownership read succeeds, the patch 503s.
+    let patch_hits = Arc::new(Mutex::new(0_usize));
+    let counter = patch_hits.clone();
+    let patch_handler = move |Json(_body): Json<serde_json::Value>| {
+        let counter = counter.clone();
+        async move {
+            *counter.lock().unwrap() += 1;
+            (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({})))
+        }
+    };
+    let router = Router::new().route(
+        "/v1.0/me/calendars/cal/events/evt1",
+        axum::routing::get(|| async move { Json(graph_event("evt1")) }).patch(patch_handler),
+    );
+    let (origin, server) = crate::test_util::serve(router).await;
+    let provider = test_provider(&origin);
+    let mut request = update_request(
+        "2026-09-19T15:00:00Z",
+        "2026-09-19T16:00:00Z",
+        false,
+        Vec::new(),
+        EventChangeScope::Instance,
+    );
+    request.event_id = "cal:evt1".into();
+    let error = provider.update_event(&request).await.unwrap_err();
+    server.abort();
+    assert!(matches!(error, CalendarError::Transient(_)), "{error:?}");
+    assert_eq!(*patch_hits.lock().unwrap(), 3);
+    assert_eq!(
+        recorded_waits(&provider),
+        vec![Duration::from_millis(500), Duration::from_millis(1500)]
+    );
+
+    // DELETE (instance delete): the same retry cap applies.
+    let delete_hits = Arc::new(Mutex::new(0_usize));
+    let counter = delete_hits.clone();
+    let delete_handler = move || {
+        let counter = counter.clone();
+        async move {
+            *counter.lock().unwrap() += 1;
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    };
+    let router = Router::new().route(
+        "/v1.0/me/calendars/cal/events/evt1",
+        axum::routing::get(|| async move { Json(graph_event("evt1")) }).delete(delete_handler),
+    );
+    let (origin, server) = crate::test_util::serve(router).await;
+    let provider = test_provider(&origin);
+    let error = provider
+        .delete_event(CALENDAR, "cal:evt1", EventDeleteScope::Instance)
+        .await
+        .unwrap_err();
+    server.abort();
+    assert!(matches!(error, CalendarError::Transient(_)), "{error:?}");
+    assert_eq!(*delete_hits.lock().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn resolve_writable_fallback_propagates_transient_errors() {
+    let recorded = new_recorded();
+    let single_hits = Arc::new(Mutex::new(0_usize));
+    let list = {
+        let recorded = recorded.clone();
+        move |uri: Uri,
+              headers: HeaderMap,
+              axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>| {
+            let recorded = recorded.clone();
+            async move {
+                record(&recorded, "GET", &uri, &headers, query, None);
+                Json(serde_json::json!({
+                    "value": [{ "id": "cal-a", "name": "A", "canEdit": false }]
+                }))
+            }
+        }
+    };
+    let single = {
+        let recorded = recorded.clone();
+        let single_hits = single_hits.clone();
+        move |uri: Uri,
+              headers: HeaderMap,
+              axum::extract::Path(_calendar): axum::extract::Path<String>,
+              axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>| {
+            let recorded = recorded.clone();
+            let single_hits = single_hits.clone();
+            async move {
+                record(&recorded, "GET", &uri, &headers, query, None);
+                *single_hits.lock().unwrap() += 1;
+                (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({})))
+            }
+        }
+    };
+    let view = {
+        let recorded = recorded.clone();
+        move |uri: Uri,
+              headers: HeaderMap,
+              axum::extract::Path(_calendar): axum::extract::Path<String>,
+              axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>| {
+            let recorded = recorded.clone();
+            async move {
+                record(&recorded, "GET", &uri, &headers, query, None);
+                Json(serde_json::json!({ "value": [] }))
+            }
+        }
+    };
+    let router = Router::new()
+        .route("/v1.0/me/calendars", axum::routing::get(list))
+        .route("/v1.0/me/calendars/{calendar}", axum::routing::get(single))
+        .route(
+            "/v1.0/me/calendars/{calendar}/calendarView",
+            axum::routing::get(view),
+        );
+    let (origin, server) = crate::test_util::serve(router).await;
+    let provider = test_provider(&origin);
+    let error = provider
+        .fetch_schedule(
+            ACCOUNT,
+            &["cal-missing".to_string()],
+            WINDOW_MIN,
+            WINDOW_MAX,
+            "UTC",
+        )
+        .await
+        .unwrap_err();
+    server.abort();
+    assert!(matches!(error, CalendarError::Transient(_)), "{error:?}");
+    // The single-calendar lookup retried its GET to the cap, then failed
+    // the whole fetch instead of caching the calendar as read-only.
+    assert_eq!(*single_hits.lock().unwrap(), 3);
+    let requests = recorded_snapshot(&recorded);
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.path.ends_with("/calendarView")),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn fetch_schedule_with_no_calendars_makes_no_requests() {
+    // An unreachable origin proves no request is attempted: any call
+    // would fail instead of returning an empty schedule.
+    let provider = test_provider("http://127.0.0.1:1");
+    let empty: Vec<String> = Vec::new();
+    assert!(provider
+        .fetch_schedule(ACCOUNT, &empty, WINDOW_MIN, WINDOW_MAX, "UTC")
+        .await
+        .unwrap()
+        .is_empty());
+    let blanks = vec!["  ".to_string(), "".to_string()];
+    assert!(provider
+        .fetch_schedule(ACCOUNT, &blanks, WINDOW_MIN, WINDOW_MAX, "UTC")
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn fetch_freebusy_stops_at_the_first_reauthentication_failure() {
+    let (token_url, token_server, token_hits) = serve_token_endpoint("invalid_grant").await;
+    let hits_a = Arc::new(Mutex::new(0_usize));
+    let hits_b = Arc::new(Mutex::new(0_usize));
+    let handler = {
+        let hits_a = hits_a.clone();
+        let hits_b = hits_b.clone();
+        move |axum::extract::Path(calendar): axum::extract::Path<String>| {
+            let hits_a = hits_a.clone();
+            let hits_b = hits_b.clone();
+            async move {
+                if calendar == "cal-a" {
+                    *hits_a.lock().unwrap() += 1;
+                } else {
+                    *hits_b.lock().unwrap() += 1;
+                }
+                (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})))
+            }
+        }
+    };
+    let router = Router::new().route(
+        "/v1.0/me/calendars/{calendar}/calendarView",
+        axum::routing::get(handler),
+    );
+    let (origin, server) = crate::test_util::serve(router).await;
+    let provider = provider_for_origin(&origin, stale_credential(&token_url));
+    let error = provider
+        .fetch_freebusy(
+            ACCOUNT,
+            Some(&["cal-a".to_string(), "cal-b".to_string()]),
+            WINDOW_MIN,
+            WINDOW_MAX,
+            "UTC",
+            0,
+        )
+        .await
+        .unwrap_err();
+    server.abort();
+    token_server.abort();
+    assert!(
+        matches!(error, CalendarError::ReauthenticationRequired(_)),
+        "{error:?}"
+    );
+    // The first calendar's 401 and its refresh both fail; cal-b is never checked.
+    assert_eq!(*hits_a.lock().unwrap(), 1);
+    assert_eq!(*hits_b.lock().unwrap(), 0);
+    assert_eq!(*token_hits.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn retry_after_is_capped_and_bad_values_fall_back_to_backoff() {
+    let cases: Vec<(&'static str, Duration)> = vec![
+        ("120", Duration::from_secs(30)),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", Duration::from_millis(500)),
+        ("soon", Duration::from_millis(500)),
+    ];
+    for (header_value, expected_wait) in cases {
+        let hits = Arc::new(Mutex::new(0_usize));
+        let handler = {
+            let hits = hits.clone();
+            move || {
+                let hits = hits.clone();
+                async move {
+                    let count = {
+                        let mut hits = hits.lock().unwrap();
+                        *hits += 1;
+                        *hits
+                    };
+                    if count == 1 {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(
+                            axum::http::header::RETRY_AFTER,
+                            axum::http::HeaderValue::from_static(header_value),
+                        );
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            headers,
+                            Json(serde_json::json!({})),
+                        )
+                    } else {
+                        (StatusCode::OK, HeaderMap::new(), Json(graph_event("evt1")))
+                    }
+                }
+            }
+        };
+        let router = Router::new().route(
+            "/v1.0/me/calendars/cal/events/evt1",
+            axum::routing::get(handler),
+        );
+        let (origin, server) = crate::test_util::serve(router).await;
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
+        let provider = test_provider(&origin).with_wait_recorder(waits.clone());
+        let event = provider
+            .fetch_event(ACCOUNT, CALENDAR, "cal:evt1")
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(event.id, "cal:evt1", "{header_value}");
+        assert_eq!(*hits.lock().unwrap(), 2, "{header_value}");
+        assert_eq!(
+            *waits.lock().unwrap(),
+            vec![expected_wait],
+            "{header_value}"
+        );
+    }
+}
+
+/// Serves one calendar-list page whose next link is `template` with
+/// `{origin}` (the server origin) and `{hostport}` substituted, then
+/// lists calendars and reports the error and the hit count. A
+/// rejected link is never followed, so hits stays at 1.
+async fn rejected_next_link(template: &str) -> (CalendarError, usize) {
+    let hits = Arc::new(Mutex::new(0_usize));
+    let origin_cell: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let handler = {
+        let hits = hits.clone();
+        let origin_cell = origin_cell.clone();
+        let template = template.to_string();
+        move || {
+            let hits = hits.clone();
+            let origin_cell = origin_cell.clone();
+            let template = template.clone();
+            async move {
+                *hits.lock().unwrap() += 1;
+                let origin = origin_cell.lock().unwrap().clone();
+                let hostport = origin.strip_prefix("http://").unwrap_or(&origin);
+                let next_link = template
+                    .replace("{hostport}", hostport)
+                    .replace("{origin}", &origin);
+                Json(serde_json::json!({
+                    "value": [{ "id": "cal-1", "name": "Personal" }],
+                    "@odata.nextLink": next_link
+                }))
+            }
+        }
+    };
+    let router = Router::new().route("/v1.0/me/calendars", axum::routing::get(handler));
+    let (origin, server) = crate::test_util::serve(router).await;
+    *origin_cell.lock().unwrap() = origin.clone();
+    let provider = test_provider(&origin);
+    let error = provider.list_calendar_options(ACCOUNT).await.unwrap_err();
+    server.abort();
+    let hits = *hits.lock().unwrap();
+    (error, hits)
+}
+
+#[tokio::test]
+async fn next_link_rejections_cover_scheme_port_and_userinfo() {
+    // Scheme mismatch: an https link back to this http origin.
+    let (error, hits) =
+        rejected_next_link("https://{hostport}/v1.0/me/calendars?$skiptoken=x").await;
+    assert!(
+        matches!(error, CalendarError::Other(ref message) if message.contains("another origin")),
+        "{error:?}"
+    );
+    assert_eq!(hits, 1);
+
+    // Userinfo present: an otherwise same-origin link naming a user.
+    let (error, hits) =
+        rejected_next_link("http://user:pass@{hostport}/v1.0/me/calendars?$skiptoken=x").await;
+    assert!(
+        matches!(error, CalendarError::Other(ref message) if message.contains("another origin")),
+        "{error:?}"
+    );
+    assert_eq!(hits, 1);
+
+    // Port mismatch: same scheme and host, another port. That origin
+    // is never contacted, so the bearer token never reaches it.
+    let evil_hits = Arc::new(Mutex::new(0_usize));
+    let evil_router = {
+        let hits = evil_hits.clone();
+        Router::new().route(
+            "/v1.0/me/calendars",
+            axum::routing::get(move || {
+                let hits = hits.clone();
+                async move {
+                    *hits.lock().unwrap() += 1;
+                    Json(serde_json::json!({ "value": [] }))
+                }
+            }),
+        )
+    };
+    let (evil_origin, evil_server) = crate::test_util::serve(evil_router).await;
+    let (error, hits) =
+        rejected_next_link(&format!("{evil_origin}/v1.0/me/calendars?$skiptoken=x")).await;
+    evil_server.abort();
+    assert!(
+        matches!(error, CalendarError::Other(ref message) if message.contains("another origin")),
+        "{error:?}"
+    );
+    assert_eq!(hits, 1);
+    assert_eq!(*evil_hits.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn calendar_list_stops_at_the_page_cap() {
+    let hits = Arc::new(Mutex::new(0_usize));
+    let origin_cell: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let handler = {
+        let hits = hits.clone();
+        let origin_cell = origin_cell.clone();
+        move || {
+            let hits = hits.clone();
+            let origin_cell = origin_cell.clone();
+            async move {
+                let page = {
+                    let mut hits = hits.lock().unwrap();
+                    *hits += 1;
+                    *hits
+                };
+                let origin = origin_cell.lock().unwrap().clone();
+                Json(serde_json::json!({
+                    "value": [{ "id": format!("cal-{page}"), "name": "Paged" }],
+                    "@odata.nextLink":
+                        format!("{origin}/v1.0/me/calendars?$skiptoken={}", page + 1)
+                }))
+            }
+        }
+    };
+    let router = Router::new().route("/v1.0/me/calendars", axum::routing::get(handler));
+    let (origin, server) = crate::test_util::serve(router).await;
+    *origin_cell.lock().unwrap() = origin.clone();
+    let provider = test_provider(&origin);
+    let options = provider.list_calendar_options(ACCOUNT).await.unwrap();
+    server.abort();
+    // Every page links onward with a fresh token, so only the page cap
+    // stops the walk; it returns what it collected instead of looping.
+    assert_eq!(options.len(), MAX_CALENDAR_LIST_PAGES);
+    assert_eq!(*hits.lock().unwrap(), MAX_CALENDAR_LIST_PAGES);
+    assert_eq!(options[0].id, "cal-1");
+    assert_eq!(
+        options[MAX_CALENDAR_LIST_PAGES - 1].id,
+        format!("cal-{MAX_CALENDAR_LIST_PAGES}")
     );
 }
