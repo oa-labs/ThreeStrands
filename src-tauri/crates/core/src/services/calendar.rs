@@ -38,7 +38,6 @@ pub fn resolve_calendar_provider(
     database: &Database,
     email: &str,
 ) -> Result<Arc<dyn calendar::CalendarProvider>, String> {
-    let credential = resolve_calendar_credential(auth_config, database, email)?;
     let provider = database
         .get_calendar_account(email)
         .map_err(|error| error.to_string())?
@@ -46,7 +45,15 @@ pub fn resolve_calendar_provider(
         .unwrap_or_else(|| "google".to_string());
     let kind = models::CalendarProviderKind::parse(&provider)
         .ok_or_else(|| format!("Unknown calendar provider '{provider}'"))?;
-    calendar::provider_for(kind, credential)
+    match kind {
+        models::CalendarProviderKind::Google => {
+            let credential = resolve_calendar_credential(auth_config, database, email)?;
+            calendar::provider_for(kind, credential)
+        }
+        models::CalendarProviderKind::Microsoft => {
+            Err("Microsoft Calendar is not yet supported.".into())
+        }
+    }
 }
 
 /// The calendar accounts this device can query. Replicated sync materializes
@@ -1372,6 +1379,54 @@ mod calendar_tests {
             "preferences": { "timeZone": "UTC", "workingWindows": [{"weekday":1,"start":"09:00","end":"12:00"}],
                 "defaultDurationMinutes":30,"slotIncrementMinutes":30 },
         })).unwrap()
+    }
+
+    #[test]
+    fn resolve_calendar_provider_validates_provider_before_resolving_google_oauth() {
+        let database = Database::open_memory();
+        let no_google = auth::AuthConfig::with_clients_for_test(None, None, vec![]);
+        let with_google = auth::AuthConfig::google_for_test();
+
+        // Missing row defaults to Google.
+        let resolved =
+            resolve_calendar_provider(&with_google, &database, "missing@example.com").unwrap();
+        assert_eq!(resolved.kind(), models::CalendarProviderKind::Google);
+
+        // Unknown provider fails with the provider error before Google OAuth lookup.
+        database
+            .adopt_calendar_account("exchange@example.com")
+            .unwrap();
+        database
+            .with_connection(|conn| {
+                conn.execute(
+                    "UPDATE calendar_accounts SET provider = 'exchange' WHERE email = 'exchange@example.com'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let err = resolve_calendar_provider(&no_google, &database, "exchange@example.com")
+            .err()
+            .expect("unknown provider must fail");
+        assert_eq!(err, "Unknown calendar provider 'exchange'");
+
+        // Microsoft fails as unsupported before Google OAuth lookup.
+        database
+            .adopt_calendar_account("outlook@example.com")
+            .unwrap();
+        database
+            .with_connection(|conn| {
+                conn.execute(
+                    "UPDATE calendar_accounts SET provider = 'microsoft' WHERE email = 'outlook@example.com'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let err = resolve_calendar_provider(&no_google, &database, "outlook@example.com")
+            .err()
+            .expect("microsoft provider must fail");
+        assert_eq!(err, "Microsoft Calendar is not yet supported.");
     }
 
     #[test]
