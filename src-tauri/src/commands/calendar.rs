@@ -170,24 +170,49 @@ pub(crate) async fn add_calendar_account(
         return Err(AppError::message(message));
     }
     let database = state.database.clone();
+    let email_for_check = email.clone();
+    let existing_provider = run_database_task(move || {
+        Ok::<_, crate::db::DatabaseError>(
+            database
+                .get_calendar_account(&email_for_check)?
+                .map(|account| account.provider),
+        )
+    })
+    .await?;
+    if let Some(provider) = existing_provider.as_deref() {
+        if models::CalendarProviderKind::parse(provider)
+            != Some(models::CalendarProviderKind::Google)
+        {
+            let _ = auth.disconnect();
+            return Err(AppError::message(format!(
+                "Calendar account {email} is already connected as a {provider} calendar account and cannot be reconnected as a google calendar account."
+            )));
+        }
+    }
+    let database = state.database.clone();
     let replicated = state.replicated_sync.clone();
     let record_id = email.to_ascii_lowercase();
-    run_database_task(move || -> AppResult<CalendarAccount> {
-        database.adopt_calendar_account_with_client(&email, client_id.as_deref())?;
+    let email_for_adopt = email.clone();
+    let adopted = run_database_task(move || -> AppResult<CalendarAccount> {
+        database.adopt_calendar_account_with_client(&email_for_adopt, client_id.as_deref())?;
         let account = database
-            .get_calendar_account(&email)?
+            .get_calendar_account(&email_for_adopt)?
             .ok_or_else(|| "Calendar account was not saved".to_string())?;
         record_local_entity_write_with(
             &database,
             &replicated,
             threestrands_sync_protocol::EntityType::CalendarAccount,
             &record_id,
-            &serde_json::json!({"email":email,"sortOrder":account.sort_order,"provider":account.provider}),
+            &serde_json::json!({"email":email_for_adopt,"sortOrder":account.sort_order,"provider":account.provider}),
             None,
         )?;
         Ok(account)
     })
-    .await
+    .await;
+    if adopted.is_err() && existing_provider.is_none() {
+        let _ = auth.disconnect();
+    }
+    adopted
 }
 
 #[tauri::command]
@@ -221,12 +246,27 @@ pub(crate) async fn reconnect_calendar_account(
     use_default_client: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<CalendarAccount> {
-    let current_client_id = {
+    let (current_provider, current_client_id) = {
         let email_for_read = email.clone();
         let database = state.database.clone();
-        run_database_task(move || database.calendar_account_oauth_client_id(&email_for_read))
-            .await?
+        run_database_task(move || -> AppResult<_> {
+            let account = database.get_calendar_account(&email_for_read)?;
+            Ok((
+                account.as_ref().map(|item| item.provider.clone()),
+                account.and_then(|item| item.oauth_client_id),
+            ))
+        })
+        .await?
     };
+    if let Some(provider) = current_provider.as_deref() {
+        if models::CalendarProviderKind::parse(provider)
+            != Some(models::CalendarProviderKind::Google)
+        {
+            return Err(AppError::message(format!(
+                "Calendar account {email} is already connected as a {provider} calendar account and cannot be reconnected as a google calendar account."
+            )));
+        }
+    }
     let requested_client_id = oauth_client_id
         .as_deref()
         .map(str::trim)
@@ -544,6 +584,22 @@ fn should_revoke_google_calendar_grant(provider: Option<models::CalendarProvider
     provider == Some(models::CalendarProviderKind::Google)
 }
 
+/// Selects the credential to disconnect for `provider`, keeping the Google
+/// path for anything other than Microsoft (including a missing row).
+fn calendar_credential_for_disconnect(
+    auth_config: &auth::AuthConfig,
+    email: &str,
+    provider: Option<models::CalendarProviderKind>,
+    calendar_client_id: Option<&str>,
+) -> Result<auth::OAuthCredential, String> {
+    match provider {
+        Some(models::CalendarProviderKind::Microsoft) => {
+            auth_config.microsoft_calendar_account_with_client(email, calendar_client_id)
+        }
+        _ => auth_config.calendar_account_with_client(email, calendar_client_id),
+    }
+}
+
 /// Disconnects the calendar credential (or clears its keychain entry when
 /// no credential can be built) on a blocking thread. The provider picks
 /// the credential flow; anything but Microsoft keeps the Google path,
@@ -554,13 +610,7 @@ fn disconnect_calendar_credential(
     provider: Option<models::CalendarProviderKind>,
     calendar_client_id: Option<&str>,
 ) -> AppResult<()> {
-    let credential = match provider {
-        Some(models::CalendarProviderKind::Microsoft) => {
-            auth_config.microsoft_calendar_account_with_client(email, calendar_client_id)
-        }
-        _ => auth_config.calendar_account_with_client(email, calendar_client_id),
-    };
-    match credential {
+    match calendar_credential_for_disconnect(auth_config, email, provider, calendar_client_id) {
         Ok(credential) => credential.disconnect()?,
         Err(_) => auth::delete_calendar_oauth_keychain_entry(email, calendar_client_id)?,
     }
@@ -746,7 +796,7 @@ pub(crate) async fn list_schedule_events(
     state: State<'_, AppState>,
 ) -> AppResult<ScheduleResult> {
     let accounts = connected_accounts_blocking(&state.auth_config, &state.database).await?;
-    if accounts.is_empty() && !state.auth_config.has_calendar_oauth() {
+    if accounts.is_empty() && !state.auth_config.has_google_calendar_oauth() {
         return Err(state
             .auth_config
             .calendar_app_for(None)
@@ -777,7 +827,7 @@ pub(crate) async fn list_events_created_between(
     state: State<'_, AppState>,
 ) -> AppResult<CreatedEventsResult> {
     let accounts = connected_accounts_blocking(&state.auth_config, &state.database).await?;
-    if accounts.is_empty() && !state.auth_config.has_calendar_oauth() {
+    if accounts.is_empty() && !state.auth_config.has_google_calendar_oauth() {
         return Err(state
             .auth_config
             .calendar_app_for(None)
@@ -1794,5 +1844,47 @@ mod tests {
             crate::models::CalendarProviderKind::Microsoft
         )));
         assert!(!super::should_revoke_google_calendar_grant(None));
+    }
+
+    #[test]
+    fn disconnect_credential_dispatches_by_provider_and_falls_back_for_missing_provider() {
+        let microsoft_only = crate::auth::AuthConfig::microsoft_for_test();
+        let google_only = crate::auth::AuthConfig::google_for_test();
+
+        // Microsoft resolves against the Microsoft app even with no Google config.
+        let ms = super::calendar_credential_for_disconnect(
+            &microsoft_only,
+            "user@outlook.com",
+            Some(crate::models::CalendarProviderKind::Microsoft),
+            None,
+        )
+        .expect("microsoft calendar credential should resolve");
+        assert!(ms.key().contains("user@outlook.com"));
+
+        // Google fails cleanly on a Microsoft-only config (falling back to
+        // direct Calendar keychain deletion in disconnect_calendar_credential).
+        assert!(super::calendar_credential_for_disconnect(
+            &microsoft_only,
+            "user@gmail.com",
+            Some(crate::models::CalendarProviderKind::Google),
+            None,
+        )
+        .is_err());
+        assert!(super::calendar_credential_for_disconnect(
+            &microsoft_only,
+            "user@example.com",
+            None,
+            None,
+        )
+        .is_err());
+
+        // Missing provider keeps the Google path when Google is configured.
+        assert!(super::calendar_credential_for_disconnect(
+            &google_only,
+            "user@gmail.com",
+            None,
+            None,
+        )
+        .is_ok());
     }
 }
