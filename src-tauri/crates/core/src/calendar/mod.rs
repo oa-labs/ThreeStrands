@@ -1,4 +1,5 @@
 pub mod google;
+pub mod microsoft;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -537,9 +538,9 @@ pub fn provider_for(
         (CalendarProviderKind::Google, CalendarAuth::OAuth(auth)) => {
             Ok(Arc::new(google::GoogleCalendarProvider::new(auth)))
         }
-        (CalendarProviderKind::Microsoft, _) => Err(CalendarError::Unsupported(
-            "Microsoft Calendar is not yet supported.".into(),
-        )),
+        (CalendarProviderKind::Microsoft, CalendarAuth::OAuth(auth)) => {
+            Ok(Arc::new(microsoft::MicrosoftCalendarProvider::new(auth)))
+        }
     }
 }
 
@@ -789,15 +790,21 @@ mod tests {
     }
 
     #[test]
-    fn provider_for_refuses_microsoft_as_unsupported() {
-        let result = provider_for(
+    fn provider_for_constructs_google_and_microsoft_providers() {
+        let microsoft = provider_for(
             CalendarProviderKind::Microsoft,
             CalendarAuth::OAuth(credential()),
-        );
-        assert!(matches!(
-            result,
-            Err(CalendarError::Unsupported(ref message)) if message == "Microsoft Calendar is not yet supported."
-        ));
+        )
+        .unwrap();
+        assert_eq!(microsoft.kind(), CalendarProviderKind::Microsoft);
+        let capabilities = microsoft.capabilities();
+        assert!(capabilities.writable);
+        assert!(capabilities.supports_rsvp);
+        assert!(!capabilities.supports_following_delete);
+        assert!(!capabilities.supports_guest_availability);
+        assert!(!capabilities.supports_created_between);
+        assert!(!capabilities.supports_location_search);
+        assert!(!capabilities.auto_holiday_feeds);
         let google = provider_for(
             CalendarProviderKind::Google,
             CalendarAuth::OAuth(credential()),

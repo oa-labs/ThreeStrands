@@ -66,13 +66,10 @@ pub fn resolve_calendar_provider(
         calendar::CalendarError::Other(format!("Unknown calendar provider '{provider}'"))
     })?;
     match kind {
-        models::CalendarProviderKind::Google => {
+        models::CalendarProviderKind::Google | models::CalendarProviderKind::Microsoft => {
             let credential = resolve_calendar_credential(auth_config, database, email)?;
             calendar::provider_for(kind, calendar::CalendarAuth::OAuth(credential))
         }
-        models::CalendarProviderKind::Microsoft => Err(calendar::CalendarError::Unsupported(
-            "Microsoft Calendar is not yet supported.".into(),
-        )),
     }
 }
 
@@ -1511,7 +1508,9 @@ mod calendar_tests {
             crate::calendar::CalendarError::Other("Unknown calendar provider 'exchange'".into())
         );
 
-        // Microsoft fails as unsupported before Google OAuth lookup.
+        // Microsoft resolves its own OAuth before any Google lookup: with
+        // no Microsoft app configured it fails with the Microsoft error,
+        // and with one it resolves a Microsoft provider.
         database
             .adopt_calendar_account("outlook@example.com")
             .unwrap();
@@ -1526,14 +1525,21 @@ mod calendar_tests {
             .unwrap();
         let err = resolve_calendar_provider(&no_google, &database, "outlook@example.com")
             .err()
-            .expect("microsoft provider must fail");
+            .expect("microsoft provider must fail without a Microsoft OAuth app");
         assert_eq!(
             err,
-            crate::calendar::CalendarError::Unsupported(
-                "Microsoft Calendar is not yet supported.".into()
+            crate::calendar::CalendarError::Other(
+                "Microsoft OAuth is not configured. Set THREESTRANDS_MICROSOFT_CLIENT_ID or import an Entra OAuth client."
+                    .into()
             )
         );
-        assert!(err.is_unsupported());
+        let resolved = resolve_calendar_provider(
+            &auth::AuthConfig::microsoft_for_test(),
+            &database,
+            "outlook@example.com",
+        )
+        .unwrap();
+        assert_eq!(resolved.kind(), models::CalendarProviderKind::Microsoft);
     }
 
     #[test]
@@ -1565,16 +1571,14 @@ mod calendar_tests {
 
         // No Google OAuth anywhere: the Microsoft credential still
         // resolves (building it touches neither network nor keychain),
-        // while the provider itself stays unsupported until its
-        // implementation lands.
+        // and so does its provider.
         let microsoft_only = auth::AuthConfig::microsoft_for_test();
         let credential =
             resolve_calendar_credential(&microsoft_only, &database, "outlook@example.com").unwrap();
         assert_eq!(credential.key(), "outlook@example.com");
-        let err = resolve_calendar_provider(&microsoft_only, &database, "outlook@example.com")
-            .err()
-            .expect("microsoft provider is not implemented yet");
-        assert!(err.is_unsupported());
+        let provider =
+            resolve_calendar_provider(&microsoft_only, &database, "outlook@example.com").unwrap();
+        assert_eq!(provider.kind(), models::CalendarProviderKind::Microsoft);
 
         // Unknown stored providers fail instead of falling back to Google.
         let err = resolve_calendar_credential(&microsoft_only, &database, "exchange@example.com")
