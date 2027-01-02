@@ -16,11 +16,12 @@ pub use ai::{
     ChatAvailability, ChatEvidence, ChatSource, ChatTurn, ReplyAssistContext, ReplyAssistMessage,
     ReplyAssistResult, SummaryResult, ThreadBriefResult, ThreadChatReply, ThreadChatRequest,
 };
+pub use calendar::is_known_calendar_provider;
 pub use calendar::DEFAULT_MINIMUM_NOTICE_MINUTES;
 pub use calendar::{
     AttendeeAvailability, AvailabilityCandidate, AvailabilityPreferences, AvailabilityResult,
     AvailabilityWindow, BusyInterval, CalendarAccount, CalendarListFailure, CalendarOption,
-    CalendarOptionsListing, CheckProposedTimeRequest, CoworkerCalendars,
+    CalendarOptionsListing, CalendarProviderKind, CheckProposedTimeRequest, CoworkerCalendars,
     CreateCalendarEventRequest, CreatedEventsResult, EventChangeScope, EventDeleteScope,
     FindAvailabilityRequest, MeetingAvailabilityRequest, MeetingAvailabilityResult,
     ProposedTimeCheck, ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,

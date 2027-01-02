@@ -24,6 +24,77 @@ fn default_google_provider() -> String {
     "google".to_string()
 }
 
+/// The calendar providers this build can connect, i.e. the
+/// `calendar_accounts.provider` values it understands.
+/// [`CalendarAccount::provider`] stays a plain string at the storage and
+/// transfer boundary; code that has to act on the provider — choosing a
+/// credential flow or a calendar backend — parses it into this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CalendarProviderKind {
+    Google,
+    /// Microsoft Graph Calendar. The provider seam lands before the
+    /// implementation; `calendar::provider_for` still refuses it.
+    Microsoft,
+}
+
+impl CalendarProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Google => "google",
+            Self::Microsoft => "microsoft",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "google" => Some(Self::Google),
+            "microsoft" => Some(Self::Microsoft),
+            _ => None,
+        }
+    }
+}
+
+/// The `calendar_accounts.provider` values this build understands. Checked
+/// wherever a provider string reaches storage from outside the process,
+/// mirroring [`super::is_known_account_provider`] for mail accounts.
+pub fn is_known_calendar_provider(value: &str) -> bool {
+    CalendarProviderKind::parse(value).is_some()
+}
+
+#[cfg(test)]
+mod calendar_provider_kind_tests {
+    use super::{is_known_calendar_provider, CalendarProviderKind};
+
+    #[test]
+    // One entry per provider; the list grows as providers are added.
+    fn stored_provider_strings_round_trip() {
+        for kind in [
+            CalendarProviderKind::Google,
+            CalendarProviderKind::Microsoft,
+        ] {
+            assert_eq!(CalendarProviderKind::parse(kind.as_str()), Some(kind));
+            assert!(is_known_calendar_provider(kind.as_str()));
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                serde_json::json!(kind.as_str()),
+                "the IPC spelling must match the stored one"
+            );
+        }
+        assert_eq!(
+            CalendarProviderKind::parse("google"),
+            Some(CalendarProviderKind::Google)
+        );
+        assert_eq!(
+            CalendarProviderKind::parse("microsoft"),
+            Some(CalendarProviderKind::Microsoft)
+        );
+        assert_eq!(CalendarProviderKind::parse("Google"), None);
+        assert_eq!(CalendarProviderKind::parse("exchange"), None);
+        assert!(!is_known_calendar_provider("exchange"));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarOption {

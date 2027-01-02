@@ -16,7 +16,7 @@ use super::accounts::NOT_SYNC_ENROLLED;
 use crate::services::calendar::{
     apply_calendar_selections, calendar_options_for_account, connected_calendar_accounts,
     create_calendar_event_with, detailed_calendar_options_for_account, fetch_and_cache_schedule,
-    find_availability_with, freebusy_coverage, resolve_calendar_credential,
+    find_availability_with, freebusy_coverage, resolve_calendar_provider,
     update_calendar_event_with, update_calendar_response_with, validate_calendar_event_fields,
     writable_calendar_account, CalendarOptionsError, FreeBusyCoverage,
 };
@@ -361,23 +361,12 @@ pub(crate) async fn delete_calendar_event(
         &calendar_id,
     )
     .await?;
-    let credential = {
-        let database = state.database.clone();
-        let auth_config = state.auth_config.clone();
-        let email_for_resolve = email.clone();
-        run_database_task(move || {
-            resolve_calendar_credential(&auth_config, &database, &email_for_resolve)
-                .map_err(AppError::message)
-        })
-        .await?
-    };
-    let series_id = calendar::delete_event(
-        credential,
-        &calendar_id,
-        &event_id,
-        delete_change_scope(scope),
-    )
-    .await?;
+    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &email)
+        .await
+        .map_err(AppError::message)?;
+    let series_id = provider
+        .delete_event(&calendar_id, &event_id, delete_change_scope(scope))
+        .await?;
     let database = state.database.clone();
     run_database_task(move || -> AppResult<()> {
         database.forget_note_event(&account_id, &calendar_id, &event_id)?;
@@ -396,17 +385,10 @@ pub(crate) async fn set_calendar_selection(
     calendar_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
-    let credential = {
-        let database = state.database.clone();
-        let auth_config = state.auth_config.clone();
-        let account_for_resolve = account_id.clone();
-        run_database_task(move || {
-            resolve_calendar_credential(&auth_config, &database, &account_for_resolve)
-                .map_err(AppError::message)
-        })
-        .await?
-    };
-    let mut available = calendar::list_calendar_options(credential, &account_id).await?;
+    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &account_id)
+        .await
+        .map_err(AppError::message)?;
+    let mut available = provider.list_calendar_options(&account_id).await?;
     let available_ids = available
         .iter()
         .map(|option| option.id.as_str())
@@ -491,16 +473,16 @@ pub(crate) async fn set_availability_calendar_selection(
     Ok(available)
 }
 
-/// [`resolve_calendar_credential`] on a blocking thread.
-async fn resolve_credential_blocking(
+/// [`resolve_calendar_provider`] on a blocking thread.
+async fn resolve_provider_blocking(
     auth_config: &auth::AuthConfig,
     database: &std::sync::Arc<Database>,
     email: &str,
-) -> Result<auth::OAuthCredential, String> {
+) -> Result<std::sync::Arc<dyn calendar::CalendarProvider>, String> {
     let auth_config = auth_config.clone();
     let database = database.clone();
     let email = email.to_string();
-    run_database_task(move || resolve_calendar_credential(&auth_config, &database, &email))
+    run_database_task(move || resolve_calendar_provider(&auth_config, &database, &email))
         .await
         .map_err(|error| error.to_string())
 }
@@ -719,11 +701,11 @@ pub(crate) async fn list_events_created_between(
     let mut merged: Vec<calendar::CreatedEvent> = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
-        let credential =
-            match resolve_credential_blocking(&state.auth_config, &state.database, &account.email)
+        let provider =
+            match resolve_provider_blocking(&state.auth_config, &state.database, &account.email)
                 .await
             {
-                Ok(credential) => credential,
+                Ok(provider) => provider,
                 Err(error) => {
                     errors.push(format!("{}: {error}", account.email));
                     continue;
@@ -757,15 +739,15 @@ pub(crate) async fn list_events_created_between(
         if calendar_ids.is_empty() {
             continue;
         }
-        match calendar::fetch_events_created_between(
-            credential,
-            &account.email,
-            &calendar_ids,
-            &created_min,
-            &created_max,
-            &time_zone,
-        )
-        .await
+        match provider
+            .fetch_events_created_between(
+                &account.email,
+                &calendar_ids,
+                &created_min,
+                &created_max,
+                &time_zone,
+            )
+            .await
         {
             Ok(mut events) => merged.append(&mut events),
             Err(error) => errors.push(format!("{}: {error}", account.email)),
@@ -819,8 +801,8 @@ pub(crate) async fn search_event_locations(
     let mut searches = Vec::new();
     let connected = connected_accounts_blocking(&state.auth_config, &state.database).await?;
     for account in connected {
-        let Ok(auth) =
-            resolve_credential_blocking(&state.auth_config, &state.database, &account.email).await
+        let Ok(provider) =
+            resolve_provider_blocking(&state.auth_config, &state.database, &account.email).await
         else {
             continue;
         };
@@ -830,10 +812,12 @@ pub(crate) async fn search_event_locations(
             run_database_task(move || database.calendar_selection(&email_for_selection)).await?
         };
         for calendar_id in location_search_calendar_ids(selection, &account.email) {
-            let auth = auth.clone();
+            let provider = provider.clone();
+            let email = account.email.clone();
             let query = query.clone();
             searches.push(async move {
-                calendar::search_event_locations(auth, &calendar_id, &query)
+                provider
+                    .search_event_locations(&email, calendar_id.as_deref(), &query)
                     .await
                     .map_err(|error| eprintln!("Location search on a calendar failed: {error}"))
                     .unwrap_or_default()
@@ -857,12 +841,21 @@ fn location_query_searchable(query: &str) -> bool {
         && query.len() <= limits::MAX_LOCATION_QUERY_BYTES
 }
 
-fn location_search_calendar_ids(selection: Option<Vec<String>>, email: &str) -> Vec<String> {
-    selection
-        .unwrap_or_else(|| vec![email.to_string()])
-        .into_iter()
-        .filter(|id| !calendar::is_holiday_calendar(id))
-        .collect()
+/// Calendars to search, as provider selections: no explicit selection
+/// searches the account's primary calendar (`None`), and an explicit one
+/// searches each shown calendar except holiday feeds.
+fn location_search_calendar_ids(
+    selection: Option<Vec<String>>,
+    _email: &str,
+) -> Vec<Option<String>> {
+    match selection {
+        None => vec![None],
+        Some(ids) => ids
+            .into_iter()
+            .filter(|id| !calendar::is_holiday_calendar(id))
+            .map(Some)
+            .collect(),
+    }
 }
 
 #[tauri::command]
@@ -893,27 +886,30 @@ pub(crate) async fn calendar_series_recurrence(
     series_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<String>> {
-    let credential = {
+    let provider = {
         let database = state.database.clone();
         let auth_config = state.auth_config.clone();
         let account_for_resolve = account_id.clone();
-        run_database_task(move || -> AppResult<auth::OAuthCredential> {
-            if !database
-                .list_calendar_accounts()?
-                .iter()
-                .any(|account| account.email == account_for_resolve)
-            {
-                return Err("Calendar account is not connected".into());
-            }
-            Ok(resolve_calendar_credential(
-                &auth_config,
-                &database,
-                &account_for_resolve,
-            )?)
-        })
+        run_database_task(
+            move || -> AppResult<std::sync::Arc<dyn calendar::CalendarProvider>> {
+                if !database
+                    .list_calendar_accounts()?
+                    .iter()
+                    .any(|account| account.email == account_for_resolve)
+                {
+                    return Err("Calendar account is not connected".into());
+                }
+                Ok(resolve_calendar_provider(
+                    &auth_config,
+                    &database,
+                    &account_for_resolve,
+                )?)
+            },
+        )
         .await?
     };
-    calendar::fetch_series_recurrence(credential, &calendar_id, &series_id)
+    provider
+        .fetch_series_recurrence(&calendar_id, &series_id)
         .await
         .map_err(AppError::from)
 }
@@ -933,17 +929,17 @@ pub(crate) async fn find_calendar_invitation(
     let mut errors = Vec::new();
     let connected = connected_accounts_blocking(&state.auth_config, &state.database).await?;
     for account in connected {
-        let credential =
-            match resolve_credential_blocking(&state.auth_config, &state.database, &account.email)
+        let provider =
+            match resolve_provider_blocking(&state.auth_config, &state.database, &account.email)
                 .await
             {
-                Ok(credential) => credential,
+                Ok(provider) => provider,
                 Err(error) => {
                     errors.push(format!("{}: {error}", account.email));
                     continue;
                 }
             };
-        match calendar::find_invitation(credential, &account.email, uid).await {
+        match provider.find_invitation(&account.email, uid).await {
             Ok(Some(event)) => return Ok(Some(event)),
             Ok(None) => {}
             Err(error) => errors.push(format!("{}: {error}", account.email)),
@@ -1050,15 +1046,12 @@ pub(crate) async fn meeting_availability(
         &request.calendar_id,
     )
     .await?;
-    let credential = resolve_credential_blocking(&state.auth_config, &state.database, &email)
+    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &email)
         .await
         .map_err(AppError::message)?;
-    calendar::validate_rescheduling_event(
-        credential.clone(),
-        &request.calendar_id,
-        &request.event_id,
-    )
-    .await?;
+    provider
+        .validate_rescheduling_event(&request.calendar_id, &request.event_id)
+        .await?;
     let mut coverage = freebusy_coverage(
         &state.auth_config,
         state.database.clone(),
@@ -1070,15 +1063,16 @@ pub(crate) async fn meeting_availability(
     .await?;
     // Always include the event's calendar, even when hidden in the main view.
     coverage.total += 1;
-    if let Ok(result) = calendar::fetch_freebusy(
-        credential.clone(),
-        &[request.calendar_id],
-        &request.range_start,
-        &request.range_end,
-        &request.preferences.time_zone,
-        request.preferences.drive_time_buffer_minutes,
-    )
-    .await
+    if let Ok(result) = provider
+        .fetch_freebusy(
+            &email,
+            Some(std::slice::from_ref(&request.calendar_id)),
+            &request.range_start,
+            &request.range_end,
+            &request.preferences.time_zone,
+            request.preferences.drive_time_buffer_minutes,
+        )
+        .await
     {
         coverage.checked += result.checked_calendar_count;
         coverage.busy.extend(result.busy);
@@ -1090,14 +1084,14 @@ pub(crate) async fn meeting_availability(
         .map(|address| address.to_ascii_lowercase())
         .filter(|address| !address.eq_ignore_ascii_case(&email) && seen.insert(address.clone()))
         .collect();
-    let guests = calendar::fetch_guest_availability(
-        credential,
-        &emails,
-        &request.range_start,
-        &request.range_end,
-        &request.preferences.time_zone,
-    )
-    .await;
+    let guests = provider
+        .fetch_guest_availability(
+            &emails,
+            &request.range_start,
+            &request.range_end,
+            &request.preferences.time_zone,
+        )
+        .await;
     let mut busy = coverage.busy.clone();
     for guest in &guests {
         busy.extend(guest.busy.clone());
@@ -1414,7 +1408,7 @@ mod tests {
         use super::location_search_calendar_ids;
         assert_eq!(
             location_search_calendar_ids(None, "you@example.com"),
-            vec!["you@example.com"]
+            vec![None]
         );
         assert_eq!(
             location_search_calendar_ids(
@@ -1425,7 +1419,10 @@ mod tests {
                 ]),
                 "you@example.com"
             ),
-            vec!["you@example.com", "team@group.calendar.google.com"]
+            vec![
+                Some("you@example.com".into()),
+                Some("team@group.calendar.google.com".into())
+            ]
         );
         assert!(location_search_calendar_ids(Some(Vec::new()), "you@example.com").is_empty());
     }

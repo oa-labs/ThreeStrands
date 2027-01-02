@@ -572,19 +572,15 @@ async fn fetch_for_snapshot(
     snapshot: &CalendarSnapshot,
     request: &crate::models::UpdateCalendarEventRequest,
 ) -> Result<bool, String> {
-    let credential = crate::services::calendar::resolve_calendar_credential(
+    let current = crate::services::calendar::fetch_calendar_event_with(
         &deps.auth_config,
-        &deps.database,
-        &request.account_id,
-    )
-    .map_err(|error| error.to_string())?;
-    let current = crate::calendar::fetch_event(
-        credential,
+        deps.database.clone(),
         &request.account_id,
         &request.calendar_id,
         &request.event_id,
     )
-    .await?;
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(snapshot_matches(snapshot, &current))
 }
 
@@ -1290,18 +1286,11 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     }
     // The snapshot decides whether guests are emailed: the event's
     // current guests plus the requested guests. Reading it needs the
-    // credential; without one the call fails before any sheet.
+    // account's provider; without one the call fails before any sheet.
     let deps = CalendarDeps::from_context(context);
-    let credential = match crate::services::calendar::resolve_calendar_credential(
+    let current = match crate::services::calendar::fetch_calendar_event_with(
         &deps.auth_config,
-        &deps.database,
-        &request.account_id,
-    ) {
-        Ok(credential) => credential,
-        Err(error) => return service_error(error, Some(&account)),
-    };
-    let current = match crate::calendar::fetch_event(
-        credential,
+        deps.database.clone(),
         &request.account_id,
         &request.calendar_id,
         &request.event_id,
@@ -1309,7 +1298,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     .await
     {
         Ok(event) => event,
-        Err(error) => return service_error(error, Some(&account)),
+        Err(error) => return service_error(error.to_string(), Some(&account)),
     };
     let snapshot = snapshot_of(&current);
     if !emails_guests(&snapshot.attendees, &requested) {

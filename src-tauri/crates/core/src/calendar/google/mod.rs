@@ -18,29 +18,24 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use crate::{
-    auth::{AccessTokenError, OAuthCredential},
+    auth::OAuthCredential,
     models::{
         BusyInterval, CalendarOption, CreateCalendarEventRequest, EventChangeScope,
         EventDeleteScope, ScheduleEvent, UpdateCalendarEventRequest,
     },
 };
 
-#[derive(Debug, Clone)]
-pub struct FreeBusyResult {
-    pub busy: Vec<BusyInterval>,
-    pub checked_calendar_count: usize,
-    /// Selected calendars whose busy times could not be read.
-    pub unchecked_calendar_ids: Vec<String>,
-    pub errors: Vec<String>,
-}
+use async_trait::async_trait;
 
-/// A location written on one event, and when that event starts (Unix seconds),
-/// for ranking.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LocationUse {
-    pub location: String,
-    pub starts_at: Option<i64>,
-}
+use crate::models::{AttendeeAvailability, CalendarProviderKind};
+
+pub(crate) use super::{
+    normalize_source_domain, normalize_source_sender, source_domain_from_sender, CalendarListError,
+    CalendarProvider, CreatedEvent, FreeBusyResult, LocationUse, MeetingCountAttendee,
+    MeetingCountEvent, MAX_EVENT_ATTENDEES, MAX_EXTENDED_PROPERTY_VALUE_BYTES,
+    SOURCE_DOMAIN_PROPERTY, SOURCE_MESSAGE_PROPERTY, SOURCE_PLAN_PROPERTY, SOURCE_SENDER_PROPERTY,
+    SOURCE_TASK_PROPERTY,
+};
 
 const CALENDAR_LIST_URL: &str = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
 const CALENDARS_URL: &str = "https://www.googleapis.com/calendar/v3/calendars/";
@@ -49,63 +44,9 @@ const MAX_SCHEDULE_EVENTS: usize = 250;
 /// Google filters by last update, not creation, so a busy calendar can need
 /// several pages; past this many the oldest-updated events are left out.
 const MAX_CREATED_EVENT_PAGES: usize = 10;
-/// The private extended property naming the email an event was added from.
-/// Private properties live on this calendar's copy only: guests never see them.
-const SOURCE_MESSAGE_PROPERTY: &str = "threestrandsSourceMessage";
-/// The private extended property naming the task an event books time for.
-const SOURCE_TASK_PROPERTY: &str = "threestrandsSourceTask";
-const SOURCE_PLAN_PROPERTY: &str = "threestrandsSourcePlan";
-/// The private extended property naming the email sender an event was added from.
-const SOURCE_SENDER_PROPERTY: &str = "threestrandsSourceSender";
-/// The private extended property naming the non-consumer sender domain.
-const SOURCE_DOMAIN_PROPERTY: &str = "threestrandsSourceDomain";
-/// Consumer webmail domains skipped for `threestrandsSourceDomain` so two
-/// unrelated `@gmail.com` senders never match by domain.
-const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
-    "gmail.com",
-    "googlemail.com",
-    "icloud.com",
-    "me.com",
-    "mac.com",
-    "outlook.com",
-    "hotmail.com",
-    "live.com",
-    "msn.com",
-    "yahoo.com",
-    "ymail.com",
-    "rocketmail.com",
-    "aol.com",
-    "proton.me",
-    "protonmail.com",
-    "pm.me",
-    "fastmail.com",
-    "fastmail.fm",
-    "hey.com",
-    "tutanota.com",
-    "tuta.io",
-    "tuta.com",
-    "zoho.com",
-    "gmx.com",
-    "gmx.net",
-    "mail.com",
-    "yandex.com",
-    "comcast.net",
-    "verizon.net",
-    "att.net",
-    "sbcglobal.net",
-    "cox.net",
-    "charter.net",
-    "bellsouth.net",
-    "earthlink.net",
-];
-/// Google's limit on an extended property value; a longer id is not stored.
-const MAX_EXTENDED_PROPERTY_VALUE_BYTES: usize = 1024;
 /// Bounds `/instances` pagination when cleaning up modified future exceptions
 /// after truncating a repeating event.
 const MAX_FOLLOWING_INSTANCE_PAGES: usize = 4;
-/// Bounds the attendee addresses kept per event; Google may list hundreds on
-/// large meetings and the client only matches them against contacts.
-const MAX_EVENT_ATTENDEES: usize = 100;
 // Calendar IDs are untrusted path data. Encode every reserved URI character so
 // IDs containing `@`, `#`, or `/` remain exactly one path segment.
 const CALENDAR_ID_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -223,48 +164,6 @@ fn create_body(request: &CreateCalendarEventRequest) -> GoogleCreateEvent<'_> {
     }
 }
 
-fn is_consumer_email_domain(domain: &str) -> bool {
-    CONSUMER_EMAIL_DOMAINS.contains(&domain)
-}
-
-fn is_valid_email_domain(domain: &str) -> bool {
-    !domain.is_empty()
-        && domain.len() <= MAX_EXTENDED_PROPERTY_VALUE_BYTES
-        && !domain.chars().any(char::is_whitespace)
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && !domain.contains('@')
-}
-
-fn normalize_source_sender(raw: &str) -> Option<String> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    if normalized.is_empty()
-        || normalized.len() > MAX_EXTENDED_PROPERTY_VALUE_BYTES
-        || normalized.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let mut parts = normalized.split('@');
-    let local = parts.next()?;
-    let domain = parts.next()?;
-    if parts.next().is_some() || local.is_empty() || !is_valid_email_domain(domain) {
-        return None;
-    }
-    Some(normalized)
-}
-
-fn normalize_source_domain(raw: &str) -> Option<String> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    (is_valid_email_domain(&normalized) && !is_consumer_email_domain(&normalized))
-        .then_some(normalized)
-}
-
-fn source_domain_from_sender(sender: &str) -> Option<&str> {
-    let domain = sender.rsplit_once('@')?.1;
-    (is_valid_email_domain(domain) && !is_consumer_email_domain(domain)).then_some(domain)
-}
-
 /// The private tags a new event carries; ids Google could not store are left off.
 fn private_tags(request: &CreateCalendarEventRequest) -> Option<GoogleCreateExtendedProperties> {
     let mut private: HashMap<_, _> = [
@@ -328,11 +227,10 @@ fn writable_access_role(access_role: &str) -> bool {
     matches!(access_role, "owner" | "writer")
 }
 
-/// One event as the daily meeting limit sees it. Separate from the agenda
-/// model: counting needs only identity and the rules in
-/// `counted_meeting_days`.
+/// One event as the daily meeting limit sees it, in Google's wire shape.
+/// Converted to the provider-neutral `MeetingCountEvent` on the way out.
 #[derive(Deserialize)]
-pub struct MeetingCountEvent {
+struct GoogleMeetingCountEvent {
     id: Option<String>,
     #[serde(rename = "iCalUID", default)]
     ical_uid: Option<String>,
@@ -346,106 +244,34 @@ pub struct MeetingCountEvent {
     attendees: Vec<GoogleAttendee>,
 }
 
+impl From<GoogleMeetingCountEvent> for MeetingCountEvent {
+    fn from(event: GoogleMeetingCountEvent) -> Self {
+        Self {
+            id: event.id,
+            ical_uid: event.ical_uid,
+            status: event.status,
+            transparency: event.transparency,
+            event_type: event.event_type,
+            start_date_time: event.start.and_then(|start| start.date_time),
+            end_date_time: event.end.and_then(|end| end.date_time),
+            attendees: event
+                .attendees
+                .into_iter()
+                .map(|attendee| MeetingCountAttendee {
+                    is_self: attendee.is_self,
+                    response_status: attendee.response_status,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MeetingCountEvents {
+struct GoogleMeetingCountEvents {
     #[serde(default)]
-    items: Vec<MeetingCountEvent>,
+    items: Vec<GoogleMeetingCountEvent>,
     next_page_token: Option<String>,
-}
-
-/// The local days a counted meeting occupies, or `None` when the event does
-/// not count toward the daily limit. Counted meetings are timed (not
-/// all-day), opaque, not cancelled, not declined by the user, and ordinary
-/// events (`eventType` absent or `default`). Malformed wire times skip the
-/// event instead of failing the calendar.
-fn counted_meeting_days(
-    event: &MeetingCountEvent,
-    zone: chrono_tz::Tz,
-) -> Option<Vec<chrono::NaiveDate>> {
-    if event.status.as_deref() == Some("cancelled")
-        || event.transparency.as_deref() == Some("transparent")
-        || !matches!(event.event_type.as_deref(), None | Some("default"))
-        || event.attendees.iter().any(|attendee| {
-            attendee.is_self && attendee.response_status.as_deref() == Some("declined")
-        })
-    {
-        return None;
-    }
-    let start_text = event.start.as_ref()?.date_time.as_deref()?;
-    let end_text = event.end.as_ref()?.date_time.as_deref()?;
-    let start = chrono::DateTime::parse_from_rfc3339(start_text).ok()?;
-    let end = chrono::DateTime::parse_from_rfc3339(end_text).ok()?;
-    if end <= start {
-        return None;
-    }
-    let first = start.with_timezone(&zone).date_naive();
-    let end_local = end.with_timezone(&zone);
-    // An event ending exactly at local midnight occupies no part of the
-    // next day.
-    let last = if end_local.time() == chrono::NaiveTime::MIN {
-        end_local
-            .date_naive()
-            .checked_sub_signed(chrono::Duration::days(1))?
-    } else {
-        end_local.date_naive()
-    };
-    // Defensive bound: a counted span beyond a year is wire nonsense here,
-    // and the search range never runs that long.
-    if last.signed_duration_since(first).num_days() > 366 {
-        return None;
-    }
-    let mut days = Vec::new();
-    let mut day = first;
-    while day <= last {
-        days.push(day);
-        if day == last {
-            break;
-        }
-        day += chrono::Duration::days(1);
-    }
-    Some(days)
-}
-
-/// Counted meetings per local day across every given calendar's events.
-/// Copies of one meeting on several calendars (same iCalUID and start, or
-/// the same id) count once; instances of a recurring series share an
-/// iCalUID but start at different times and each counts.
-pub fn count_meetings_per_day(
-    events: &[MeetingCountEvent],
-    zone: chrono_tz::Tz,
-) -> Vec<(chrono::NaiveDate, u32)> {
-    let mut seen = std::collections::HashSet::new();
-    let mut counts: BTreeMap<chrono::NaiveDate, u32> = BTreeMap::new();
-    for event in events {
-        let Some(days) = counted_meeting_days(event, zone) else {
-            continue;
-        };
-        let identity = event
-            .ical_uid
-            .as_deref()
-            .filter(|uid| !uid.is_empty())
-            .map(|uid| {
-                format!(
-                    "{uid}|{}",
-                    event
-                        .start
-                        .as_ref()
-                        .and_then(|start| start.date_time.as_deref())
-                        .unwrap_or_default()
-                )
-            })
-            .or_else(|| event.id.clone());
-        if let Some(identity) = identity {
-            if !seen.insert(identity) {
-                continue;
-            }
-        }
-        for day in days {
-            *counts.entry(day).or_insert(0) += 1;
-        }
-    }
-    counts.into_iter().collect()
 }
 
 /// Every page of one calendar's events in the range, for meeting counting.
@@ -471,9 +297,9 @@ async fn fetch_meeting_count_pages(
         if let Some(token) = &page_token {
             request = request.query(&[("pageToken", token)]);
         }
-        let page: MeetingCountEvents =
+        let page: GoogleMeetingCountEvents =
             checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
-        events.extend(page.items);
+        events.extend(page.items.into_iter().map(MeetingCountEvent::from));
         match page.next_page_token.filter(|token| !token.is_empty()) {
             None => return Ok(events),
             Some(token) => {
@@ -693,71 +519,6 @@ fn calendar_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Why a calendar list could not be read. Only a rejected OAuth refresh
-/// (`invalid_grant` and kin) counts as needing a reconnect; a Google API
-/// failure such as an HTTP 401 from the calendarList fetch stays `Other`,
-/// so a transient rejection never forces one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CalendarListError {
-    ReauthenticationRequired(String),
-    Other(String),
-}
-
-impl CalendarListError {
-    pub fn needs_reconnect(&self) -> bool {
-        matches!(self, Self::ReauthenticationRequired(_))
-    }
-
-    pub fn message(&self) -> &str {
-        match self {
-            Self::ReauthenticationRequired(message) | Self::Other(message) => message,
-        }
-    }
-}
-
-impl std::fmt::Display for CalendarListError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.message())
-    }
-}
-
-impl std::error::Error for CalendarListError {}
-
-impl From<AccessTokenError> for CalendarListError {
-    fn from(error: AccessTokenError) -> Self {
-        match error {
-            AccessTokenError::ReauthenticationRequired(message) => {
-                Self::ReauthenticationRequired(message)
-            }
-            AccessTokenError::Transient(message) => Self::Other(message),
-        }
-    }
-}
-
-impl From<String> for CalendarListError {
-    fn from(message: String) -> Self {
-        Self::Other(message)
-    }
-}
-
-impl From<&str> for CalendarListError {
-    fn from(message: &str) -> Self {
-        Self::Other(message.to_string())
-    }
-}
-
-impl From<CalendarListError> for String {
-    fn from(error: CalendarListError) -> Self {
-        error.to_string()
-    }
-}
-
-impl From<CalendarListError> for crate::AppError {
-    fn from(error: CalendarListError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
 pub async fn list_calendar_options(
     auth: OAuthCredential,
     account_id: &str,
@@ -894,16 +655,6 @@ pub async fn fetch_schedule(
     Ok(schedule)
 }
 
-/// A meeting the user set up, with when they created it.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreatedEvent {
-    #[serde(flatten)]
-    pub event: ScheduleEvent,
-    /// When the user created the event (RFC 3339), as Google reports it.
-    pub created: String,
-}
-
 /// The names Google gives `people`, keyed by lowercased address.
 fn attendee_names(
     organizer: Option<&GoogleAttendee>,
@@ -983,22 +734,6 @@ fn created_meetings(
             Some(CreatedEvent { event, created })
         })
         .collect()
-}
-
-/// Adds contact names for guests Google did not name. Google's own display
-/// name wins, and an address with no name anywhere gets no entry.
-pub fn fill_attendee_names(events: &mut [CreatedEvent], contact_names: &HashMap<String, String>) {
-    for meeting in events {
-        for email in &meeting.event.attendees {
-            if let Some(name) = contact_names.get(email) {
-                meeting
-                    .event
-                    .attendee_names
-                    .entry(email.clone())
-                    .or_insert_with(|| name.clone());
-            }
-        }
-    }
 }
 
 /// Reads every page of events on a calendar updated since `created_min`.
@@ -1804,6 +1539,233 @@ fn normalize_events(
             })
         })
         .collect()
+}
+
+/// The Google Calendar backend: the account's OAuth credential plus the
+/// free functions below and in the `freebusy`/`locations` submodules.
+pub struct GoogleCalendarProvider {
+    auth: OAuthCredential,
+}
+
+impl GoogleCalendarProvider {
+    pub fn new(auth: OAuthCredential) -> Self {
+        Self { auth }
+    }
+}
+
+#[async_trait]
+impl CalendarProvider for GoogleCalendarProvider {
+    fn kind(&self) -> CalendarProviderKind {
+        CalendarProviderKind::Google
+    }
+
+    async fn list_calendar_options(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<CalendarOption>, CalendarListError> {
+        list_calendar_options(self.auth.clone(), account_id).await
+    }
+
+    async fn fetch_schedule(
+        &self,
+        account_id: &str,
+        calendar_ids: &[String],
+        time_min: &str,
+        time_max: &str,
+        time_zone: &str,
+    ) -> Result<Vec<ScheduleEvent>, String> {
+        fetch_schedule(
+            self.auth.clone(),
+            account_id,
+            calendar_ids,
+            time_min,
+            time_max,
+            time_zone,
+        )
+        .await
+    }
+
+    async fn fetch_event(
+        &self,
+        account_id: &str,
+        calendar_id: &str,
+        schedule_id: &str,
+    ) -> Result<ScheduleEvent, String> {
+        fetch_event(self.auth.clone(), account_id, calendar_id, schedule_id).await
+    }
+
+    async fn create_event(
+        &self,
+        request: &CreateCalendarEventRequest,
+    ) -> Result<ScheduleEvent, String> {
+        create_event(self.auth.clone(), request).await
+    }
+
+    async fn update_event(
+        &self,
+        request: &UpdateCalendarEventRequest,
+    ) -> Result<ScheduleEvent, String> {
+        update_event(self.auth.clone(), request).await
+    }
+
+    async fn delete_event(
+        &self,
+        calendar_id: &str,
+        schedule_id: &str,
+        scope: EventDeleteScope,
+    ) -> Result<Option<String>, String> {
+        delete_event(self.auth.clone(), calendar_id, schedule_id, scope).await
+    }
+
+    async fn update_response(
+        &self,
+        account_id: &str,
+        calendar_id: &str,
+        schedule_id: &str,
+        response_status: &str,
+    ) -> Result<ScheduleEvent, String> {
+        update_response(
+            self.auth.clone(),
+            account_id,
+            calendar_id,
+            schedule_id,
+            response_status,
+        )
+        .await
+    }
+
+    async fn fetch_freebusy(
+        &self,
+        account_id: &str,
+        calendar_ids: Option<&[String]>,
+        time_min: &str,
+        time_max: &str,
+        time_zone: &str,
+        drive_time_buffer_minutes: u32,
+    ) -> Result<FreeBusyResult, String> {
+        // Google has no account-wide freebusy: the account address is its
+        // primary calendar, so `None` defaults to that one calendar.
+        let owned;
+        let calendar_ids = match calendar_ids {
+            Some(calendar_ids) => calendar_ids,
+            None => {
+                owned = vec![account_id.to_string()];
+                &owned
+            }
+        };
+        freebusy::fetch_freebusy(
+            self.auth.clone(),
+            calendar_ids,
+            time_min,
+            time_max,
+            time_zone,
+            drive_time_buffer_minutes,
+        )
+        .await
+    }
+
+    async fn fetch_holiday_busy(
+        &self,
+        calendar_id: &str,
+        time_min: &str,
+        time_max: &str,
+        time_zone: &str,
+    ) -> Result<Vec<BusyInterval>, String> {
+        freebusy::fetch_holiday_busy(
+            self.auth.clone(),
+            calendar_id,
+            time_min,
+            time_max,
+            time_zone,
+        )
+        .await
+    }
+
+    async fn fetch_guest_availability(
+        &self,
+        emails: &[String],
+        time_min: &str,
+        time_max: &str,
+        time_zone: &str,
+    ) -> Vec<AttendeeAvailability> {
+        freebusy::fetch_guest_availability(self.auth.clone(), emails, time_min, time_max, time_zone)
+            .await
+    }
+
+    async fn fetch_meeting_count_events(
+        &self,
+        account_id: &str,
+        calendar_id: Option<&str>,
+        time_min: &str,
+        time_max: &str,
+        time_zone: &str,
+    ) -> Result<Vec<MeetingCountEvent>, String> {
+        fetch_meeting_count_events(
+            self.auth.clone(),
+            calendar_id.unwrap_or(account_id),
+            time_min,
+            time_max,
+            time_zone,
+        )
+        .await
+    }
+
+    async fn fetch_events_created_between(
+        &self,
+        account_id: &str,
+        calendar_ids: &[String],
+        created_min: &str,
+        created_max: &str,
+        time_zone: &str,
+    ) -> Result<Vec<CreatedEvent>, String> {
+        fetch_events_created_between(
+            self.auth.clone(),
+            account_id,
+            calendar_ids,
+            created_min,
+            created_max,
+            time_zone,
+        )
+        .await
+    }
+
+    async fn find_invitation(
+        &self,
+        account_id: &str,
+        uid: &str,
+    ) -> Result<Option<ScheduleEvent>, String> {
+        find_invitation(self.auth.clone(), account_id, uid).await
+    }
+
+    async fn validate_rescheduling_event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+    ) -> Result<(), String> {
+        validate_rescheduling_event(self.auth.clone(), calendar_id, event_id).await
+    }
+
+    async fn fetch_series_recurrence(
+        &self,
+        calendar_id: &str,
+        series_id: &str,
+    ) -> Result<Vec<String>, String> {
+        fetch_series_recurrence(self.auth.clone(), calendar_id, series_id).await
+    }
+
+    async fn search_event_locations(
+        &self,
+        account_id: &str,
+        calendar_id: Option<&str>,
+        query: &str,
+    ) -> Result<Vec<LocationUse>, String> {
+        locations::search_event_locations(
+            self.auth.clone(),
+            calendar_id.unwrap_or(account_id),
+            query,
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

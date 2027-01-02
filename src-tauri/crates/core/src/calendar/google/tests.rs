@@ -1,5 +1,7 @@
+use super::super::{count_meetings_per_day, fill_attendee_names};
 use super::recurrence::DOES_NOT_REPEAT;
 use super::*;
+use crate::auth::AccessTokenError;
 
 #[test]
 fn normalizes_timed_and_all_day_google_events() {
@@ -1919,7 +1921,11 @@ fn counted_event() -> serde_json::Value {
 fn counted(events: Vec<serde_json::Value>, zone: &str) -> Vec<(chrono::NaiveDate, u32)> {
     let parsed: Vec<MeetingCountEvent> = events
         .into_iter()
-        .map(|event| serde_json::from_value(event).unwrap())
+        .map(|event| {
+            MeetingCountEvent::from(
+                serde_json::from_value::<GoogleMeetingCountEvent>(event).unwrap(),
+            )
+        })
         .collect();
     count_meetings_per_day(&parsed, zone.parse().unwrap())
 }
