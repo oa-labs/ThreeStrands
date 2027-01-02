@@ -1159,7 +1159,9 @@ mod oauth {
     #[derive(Clone, Copy, PartialEq)]
     enum AuthReply {
         Accept235,
+        Direct535Disabled,
         ChallengeThen535,
+        ChallengeThen535Disabled,
         GarbageChallengeThen535,
     }
 
@@ -1296,11 +1298,25 @@ mod oauth {
                         }
                     }
                 }
-                AuthReply::ChallengeThen535 | AuthReply::GarbageChallengeThen535 => {
-                    let challenge = if script.reply == AuthReply::ChallengeThen535 {
-                        b"334 \r\n".as_slice()
-                    } else {
+                AuthReply::Direct535Disabled => {
+                    let _ = s
+                        .write_all(
+                            b"535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant. secret-marker\r\n",
+                        )
+                        .await;
+                    loop {
+                        if read_recorded(&mut s, &recorded).await.is_none() {
+                            return;
+                        }
+                    }
+                }
+                AuthReply::ChallengeThen535
+                | AuthReply::ChallengeThen535Disabled
+                | AuthReply::GarbageChallengeThen535 => {
+                    let challenge = if script.reply == AuthReply::GarbageChallengeThen535 {
                         b"334 !!!garbage!!!\r\n".as_slice()
+                    } else {
+                        b"334 \r\n".as_slice()
                     };
                     if s.write_all(challenge).await.is_err() {
                         return;
@@ -1310,7 +1326,13 @@ mod oauth {
                     if read_recorded(&mut s, &recorded).await.is_none() {
                         return;
                     }
-                    let _ = s.write_all(b"535 5.7.8 bad credentials\r\n").await;
+                    let final_line = if script.reply == AuthReply::ChallengeThen535Disabled {
+                        b"535 5.7.139 SmtpClientAuthentication is disabled. secret-marker\r\n"
+                            .as_slice()
+                    } else {
+                        b"535 5.7.8 bad credentials\r\n".as_slice()
+                    };
+                    let _ = s.write_all(final_line).await;
                     loop {
                         if read_recorded(&mut s, &recorded).await.is_none() {
                             return;
@@ -1690,5 +1712,44 @@ mod oauth {
             accepted.is_err(),
             "invalid OAuth input must be refused before any connection attempt"
         );
+    }
+
+    #[tokio::test]
+    async fn oauth_smtp_auth_disabled_535_maps_to_fixed_operation_refused() {
+        for reply in [
+            AuthReply::Direct535Disabled,
+            AuthReply::ChallengeThen535Disabled,
+        ] {
+            let (port, pin, lines, task) = server(OauthScript {
+                security: SecurityMode::ImplicitTls,
+                ehlo_response: "250-fake\r\n250 AUTH XOAUTH2\r\n",
+                reply,
+                no_starttls: false,
+            })
+            .await;
+            let failure = connect_oauth_timed(&ep(port, SecurityMode::ImplicitTls, pin))
+                .await
+                .err()
+                .expect("535 5.7.139 must fail");
+            assert_eq!(failure.phase, Phase::Prepare);
+            assert!(
+                matches!(
+                    &failure.error,
+                    ProviderError::OperationRefused(msg) if msg == SMTP_AUTH_DISABLED_ERROR
+                ),
+                "expected OperationRefused(SMTP_AUTH_DISABLED_ERROR), got {:?}",
+                failure.error
+            );
+            let shown = format!("{} | {:?}", failure.error, failure.error);
+            assert!(
+                !shown.contains("secret-marker"),
+                "raw server text must never leak: {shown}"
+            );
+            let payload = format!("user={USER}\x01auth=Bearer {TOKEN}\x01\x01");
+            assert_no_leak(&failure, payload.as_bytes());
+            let _ = seen(&lines);
+            task.abort();
+            finish(task).await;
+        }
     }
 }

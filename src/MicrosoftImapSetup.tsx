@@ -478,6 +478,13 @@ function labelStorageFor(account: Account): ImapLabelStorage {
   return "none";
 }
 
+function isMicrosoftProtocolGuidanceError(error: string | null): boolean {
+  if (!error) return false;
+  return error.includes("Manage email apps")
+    || error.includes("Set-CASMailbox")
+    || error.includes("535 5.7.139");
+}
+
 /**
  * Sets up an Outlook.com / Microsoft 365 IMAP account with Microsoft OAuth:
  * pick the Entra client (built-in or a saved organization client), sign in
@@ -766,6 +773,27 @@ export function MicrosoftImapSetup({
       {status ? <p className="imap-setup-status">{status}</p> : null}
       {error ? (
         <p className="imap-setup-error" role="alert">{error}</p>
+      ) : null}
+      {isMicrosoftProtocolGuidanceError(error) ? (
+        <details className="settings-disclosure" open>
+          <summary>How to enable IMAP and Authenticated SMTP in Microsoft 365</summary>
+          <div className="settings-disclosure-body">
+            <p>
+              In <strong>Microsoft 365 admin center</strong>, open{" "}
+              <strong>Users → Active users → [user] → Mail → Manage email apps</strong>{" "}
+              and enable both <strong>IMAP</strong> and <strong>Authenticated SMTP</strong>.
+            </p>
+            <p>Or run in Exchange Online PowerShell:</p>
+            <pre>
+              <code>{`Set-CASMailbox -Identity ${initialEmail ?? "<user@domain>"} -ImapEnabled $true\nSet-CASMailbox -Identity ${initialEmail ?? "<user@domain>"} -SmtpClientAuthenticationDisabled $false`}</code>
+            </pre>
+            <p className="settings-hint">
+              Microsoft 365 <strong>Security Defaults</strong> disables Authenticated SMTP
+              tenant-wide. Organization Conditional Access policies or admin consent for{" "}
+              <code>IMAP.AccessAsUser.All</code> and <code>SMTP.Send</code> may also be required.
+            </p>
+          </div>
+        </details>
       ) : null}
     </div>
   );

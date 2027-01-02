@@ -194,20 +194,79 @@ fn enrich_microsoft_imap_account(auth_config: &auth::AuthConfig, account: &mut A
     }
 }
 
-/// Plain-language setup errors for a Microsoft OAuth IMAP/SMTP test: an
-/// auth rejection must never be reported as a username/password problem
-/// (there is no password). Other categories keep the shared guidance.
-pub(super) fn microsoft_oauth_plain_language(error: &crate::provider::ProviderError) -> String {
+fn is_microsoft_imap_disabled_error(error: &crate::provider::ProviderError) -> bool {
+    matches!(
+        error,
+        crate::provider::ProviderError::InvalidOperation(message)
+            | crate::provider::ProviderError::OperationRefused(message)
+            if message
+                .to_ascii_lowercase()
+                .contains("user is authenticated but not connected")
+    )
+}
+
+/// Plain-language IMAP setup/connect errors for a Microsoft OAuth account.
+/// Detects Exchange Online's post-auth IMAP-disabled refusal and never
+/// describes an OAuth rejection as a username/password problem.
+pub(super) fn microsoft_oauth_imap_plain_language(
+    error: &crate::provider::ProviderError,
+) -> String {
+    if is_microsoft_imap_disabled_error(error) {
+        return "Microsoft sign-in succeeded, but IMAP access is disabled for this mailbox \
+                or blocked by an organization policy. Enable IMAP in Microsoft 365 admin \
+                center (Users → Active users → Mail → Manage email apps → IMAP, or \
+                Set-CASMailbox -ImapEnabled $true) and check any Conditional Access \
+                policies, then try again."
+            .to_string();
+    }
     match error {
         crate::provider::ProviderError::ReauthenticationRequired(_)
         | crate::provider::ProviderError::Authentication(_) => {
-            "The mail server rejected the Microsoft sign-in. Check that IMAP \
-             access is enabled for this account, or reconnect the account \
-             and try again."
+            "The IMAP server rejected the Microsoft sign-in. Check that IMAP access is \
+             enabled for this mailbox (Microsoft 365 admin center → Mail → Manage email \
+             apps → IMAP) and that your organization granted consent for \
+             IMAP.AccessAsUser.All, then try again."
                 .to_string()
         }
         other => imap::plain_language(other),
     }
+}
+
+/// Plain-language SMTP setup errors for a Microsoft OAuth account after IMAP
+/// has already succeeded. Never blames IMAP for an SMTP rejection.
+pub(super) fn microsoft_oauth_smtp_plain_language(
+    error: &crate::provider::ProviderError,
+) -> String {
+    if matches!(
+        error,
+        crate::provider::ProviderError::OperationRefused(message)
+            if message == imap::SMTP_AUTH_DISABLED_ERROR
+    ) {
+        return "Microsoft sign-in and IMAP connected, but Authenticated SMTP is disabled \
+                for this mailbox or organization (535 5.7.139). Enable Authenticated SMTP \
+                in Microsoft 365 admin center (Users → Active users → Mail → Manage email \
+                apps → Authenticated SMTP, or Set-CASMailbox \
+                -SmtpClientAuthenticationDisabled $false). Note: Microsoft 365 Security \
+                Defaults disables Authenticated SMTP tenant-wide."
+            .to_string();
+    }
+    match error {
+        crate::provider::ProviderError::ReauthenticationRequired(_)
+        | crate::provider::ProviderError::Authentication(_) => {
+            "Microsoft sign-in and IMAP connected, but the outgoing SMTP server rejected \
+             the sign-in. Check that Authenticated SMTP is enabled for this mailbox or \
+             organization (Microsoft 365 admin center → Mail → Manage email apps → \
+             Authenticated SMTP, or Set-CASMailbox -SmtpClientAuthenticationDisabled \
+             $false) and that consent was granted for SMTP.Send."
+                .to_string()
+        }
+        other => imap::plain_language(other),
+    }
+}
+
+/// Plain-language setup/session errors for a Microsoft OAuth IMAP account.
+pub(super) fn microsoft_oauth_plain_language(error: &crate::provider::ProviderError) -> String {
+    microsoft_oauth_imap_plain_language(error)
 }
 
 /// The wire credential for one saved IMAP account: its keychain password,

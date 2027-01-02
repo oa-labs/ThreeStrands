@@ -12,7 +12,8 @@ use tauri::State;
 
 use crate::auth::{self, AuthConfig, OAuthCredential};
 use crate::commands::accounts::{
-    microsoft_oauth_plain_language, record_mail_account_with, run_account_change,
+    microsoft_oauth_imap_plain_language, microsoft_oauth_smtp_plain_language,
+    record_mail_account_with, run_account_change,
 };
 use crate::db::microsoft_oauth_clients::MicrosoftOAuthClientRecord;
 use crate::db::Database;
@@ -287,10 +288,16 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
         };
         discard_and_fail(credential, AppError::message(message))
     })?;
-    let oauth_error = |error: crate::provider::ProviderError| {
+    let imap_error = |error: crate::provider::ProviderError| {
         discard_and_fail(
             credential,
-            AppError::message(microsoft_oauth_plain_language(&error)),
+            AppError::message(microsoft_oauth_imap_plain_language(&error)),
+        )
+    };
+    let smtp_error = |error: crate::provider::ProviderError| {
+        discard_and_fail(
+            credential,
+            AppError::message(microsoft_oauth_smtp_plain_language(&error)),
         )
     };
     let (_, _, supports_keywords) = imap::test_imap_with_auth(
@@ -301,7 +308,7 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
         &imap::ImapWireAuth::oauth(verified_email.to_string(), token.clone()),
     )
     .await
-    .map_err(oauth_error)?;
+    .map_err(imap_error)?;
     imap::test_smtp_with_auth(
         &servers.smtp_host,
         servers.smtp_port,
@@ -313,7 +320,7 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
         },
     )
     .await
-    .map_err(oauth_error)?;
+    .map_err(smtp_error)?;
 
     let mut pinned_fingerprints = std::collections::BTreeMap::new();
     if let Some(pin) = servers.imap_pinned {
@@ -1178,6 +1185,225 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(settings.identities[0].address, "User@Outlook.com");
+        imap_task.abort();
+        smtp_task.abort();
+    }
+
+    async fn spawn_imap_server_with_post_auth_bad(
+        bad_text: &'static str,
+    ) -> (u16, imap::Sha256Fingerprint, tokio::task::JoinHandle<()>) {
+        let (acceptor, pin) = test_acceptor();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut s = tokio::io::BufReader::new(tls);
+                    if s.write_all(b"* OK ready\r\n").await.is_err() {
+                        return;
+                    }
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let trimmed = line.trim_end_matches(['\r', '\n']);
+                        let tag = trimmed
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("A0001")
+                            .to_string();
+                        let upper = trimmed.to_ascii_uppercase();
+                        if upper.contains("CAPABILITY") && tag == "T0000" {
+                            if s.write_all(
+                                b"* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\nT0000 OK done\r\n",
+                            )
+                            .await
+                            .is_err()
+                            {
+                                return;
+                            }
+                        } else if upper.contains("AUTHENTICATE") {
+                            if s.write_all(b"+ \r\n").await.is_err() {
+                                return;
+                            }
+                            line.clear();
+                            if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if s.write_all(format!("{tag} OK authenticated\r\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        } else if upper.contains("LOGOUT") {
+                            let _ = s
+                                .write_all(format!("* BYE\r\n{tag} OK logout\r\n").as_bytes())
+                                .await;
+                            return;
+                        } else if s
+                            .write_all(format!("{tag} BAD {bad_text}\r\n").as_bytes())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, pin, task)
+    }
+
+    async fn spawn_smtp_server_with_auth_reply(
+        auth_reply: &'static [u8],
+    ) -> (u16, imap::Sha256Fingerprint, tokio::task::JoinHandle<()>) {
+        let (acceptor, pin) = test_acceptor();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut s = tokio::io::BufReader::new(tls);
+                    if s.write_all(b"220 fake ready\r\n").await.is_err() {
+                        return;
+                    }
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let upper = line.trim_end_matches(['\r', '\n']).to_ascii_uppercase();
+                        let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO")
+                        {
+                            b"250-fake\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n"
+                        } else if upper.starts_with("AUTH") {
+                            auth_reply
+                        } else if upper.starts_with("QUIT") {
+                            let _ = s.write_all(b"221 2.0.0 bye\r\n").await;
+                            return;
+                        } else {
+                            b"250 OK\r\n"
+                        };
+                        if s.write_all(reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, pin, task)
+    }
+
+    #[tokio::test]
+    async fn imap_disabled_post_auth_reports_guidance_and_discards_tokens() {
+        let (imap_port, pin, imap_task) =
+            spawn_imap_server_with_post_auth_bad("User is authenticated but not connected.").await;
+        let (smtp_port, _, _, smtp_task) = spawn_smtp_server(true).await;
+        let database = Arc::new(Database::open_memory());
+        let credential = in_memory_credential("http://127.0.0.1/token", false);
+        let servers = resolved_servers(imap_port, smtp_port, pin);
+
+        let error = connect_microsoft_imap_account_with_credential(
+            &database,
+            &credential,
+            USER,
+            None,
+            None,
+            &servers,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("IMAP access is disabled"), "{error}");
+        assert!(
+            error.contains("Set-CASMailbox -ImapEnabled $true"),
+            "{error}"
+        );
+        assert!(database.get_account(USER).unwrap().is_none());
+        assert!(!credential.available());
+        imap_task.abort();
+        smtp_task.abort();
+    }
+
+    #[tokio::test]
+    async fn smtp_auth_disabled_535_reports_guidance_without_blaming_imap() {
+        let (imap_port, pin, _, imap_task) = spawn_imap_server(true).await;
+        let (smtp_port, _, smtp_task) = spawn_smtp_server_with_auth_reply(
+            b"535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant.\r\n",
+        )
+        .await;
+        let database = Arc::new(Database::open_memory());
+        let credential = in_memory_credential("http://127.0.0.1/token", false);
+        let servers = resolved_servers(imap_port, smtp_port, pin);
+
+        let error = connect_microsoft_imap_account_with_credential(
+            &database,
+            &credential,
+            USER,
+            None,
+            None,
+            &servers,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("535 5.7.139"), "{error}");
+        assert!(error.contains("Authenticated SMTP"), "{error}");
+        assert!(
+            error.contains("Set-CASMailbox -SmtpClientAuthenticationDisabled $false"),
+            "{error}"
+        );
+        assert!(error.contains("Security Defaults"), "{error}");
+        assert!(error.contains("IMAP connected"), "{error}");
+        assert!(database.get_account(USER).unwrap().is_none());
+        assert!(!credential.available());
+        imap_task.abort();
+        smtp_task.abort();
+    }
+
+    #[tokio::test]
+    async fn smtp_generic_535_after_imap_success_blames_smtp_not_imap() {
+        let (imap_port, pin, _, imap_task) = spawn_imap_server(true).await;
+        let (smtp_port, _, smtp_task) =
+            spawn_smtp_server_with_auth_reply(b"535 5.7.8 bad credentials\r\n").await;
+        let database = Arc::new(Database::open_memory());
+        let credential = in_memory_credential("http://127.0.0.1/token", false);
+        let servers = resolved_servers(imap_port, smtp_port, pin);
+
+        let error = connect_microsoft_imap_account_with_credential(
+            &database,
+            &credential,
+            USER,
+            None,
+            None,
+            &servers,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("outgoing SMTP"), "{error}");
+        assert!(error.contains("SMTP.Send"), "{error}");
+        assert!(error.contains("IMAP connected"), "{error}");
+        assert!(database.get_account(USER).unwrap().is_none());
+        assert!(!credential.available());
         imap_task.abort();
         smtp_task.abort();
     }

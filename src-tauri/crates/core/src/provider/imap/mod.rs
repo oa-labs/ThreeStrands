@@ -72,7 +72,9 @@ pub use setup::{
     test_imap, test_imap_with_auth,
 };
 pub use smtp::validate_envelope_address;
-pub use smtp::{probe_smtp_certificate, test_smtp, test_smtp_with_auth, SmtpAuth};
+pub use smtp::{
+    probe_smtp_certificate, test_smtp, test_smtp_with_auth, SmtpAuth, SMTP_AUTH_DISABLED_ERROR,
+};
 // Mailbox-discovery surface: the mapping types the frontend renders and the
 // discovery/create orchestration.
 pub use mailboxes::{create_mailbox_tolerant, discover_and_persist, MailboxMapping, MailboxRole};

@@ -648,6 +648,31 @@ impl std::fmt::Debug for SmtpAuth {
     }
 }
 
+/// Fixed error text returned when Exchange Online refuses OAuth SMTP AUTH
+/// because Authenticated SMTP is disabled for the mailbox or organization.
+pub const SMTP_AUTH_DISABLED_ERROR: &str =
+    "authenticated SMTP is disabled for this mailbox or organization (535 5.7.139)";
+
+fn is_smtp_auth_disabled_reply(resp: &Response<String>) -> bool {
+    if resp.code != 535 {
+        return false;
+    }
+    let message = resp.message.to_ascii_lowercase();
+    message.contains("5.7.139") || message.contains("smtpclientauthentication is disabled")
+}
+
+/// Maps an [`SmtpAuth`] rejection reply to a fixed, safe [`ProviderError`]
+/// (never echoing raw server text or token bytes).
+fn classify_oauth_auth_rejection(resp: &Response<String>) -> ProviderError {
+    if is_smtp_auth_disabled_reply(resp) {
+        ProviderError::OperationRefused(SMTP_AUTH_DISABLED_ERROR.into())
+    } else {
+        ProviderError::ReauthenticationRequired(
+            "the SMTP server rejected the OAuth credentials".into(),
+        )
+    }
+}
+
 /// Pick the OAuth mechanism to use from an EHLO response's advertised AUTH
 /// mechanisms (the `smtp-proto` bitflags): `OAUTHBEARER` (RFC 7628) is
 /// preferred when both are offered; `None` when the server offers neither.
@@ -970,12 +995,6 @@ impl SmtpSession {
         )
         .map_err(prepare)?;
         let encoded = BASE64_STANDARD.encode(&payload);
-        let rejected = || {
-            prepare(ProviderError::ReauthenticationRequired(
-                "the SMTP server rejected the OAuth credentials".into(),
-            ))
-        };
-
         let first = client
             .cmd(format!("AUTH {} {}\r\n", mechanism.as_str(), encoded).as_bytes())
             .await
@@ -999,10 +1018,10 @@ impl SmtpSession {
                 if final_reply.code == 235 {
                     Ok(finish(client))
                 } else {
-                    Err(rejected())
+                    Err(prepare(classify_oauth_auth_rejection(&final_reply)))
                 }
             }
-            _ => Err(rejected()),
+            _ => Err(prepare(classify_oauth_auth_rejection(&first))),
         }
     }
 

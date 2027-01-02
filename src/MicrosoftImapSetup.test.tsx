@@ -325,4 +325,38 @@ describe("MicrosoftImapSetup", () => {
     expect(connectButton).toBeDisabled();
     expect(connect).not.toHaveBeenCalled();
   });
+
+  it("shows Microsoft 365 protocol guidance when IMAP or Authenticated SMTP is disabled", async () => {
+    mockEntraClients([], true);
+    vi.spyOn(mailClient, "connectMicrosoftImapAccount").mockRejectedValueOnce(
+      new Error(
+        "Microsoft sign-in and IMAP connected, but Authenticated SMTP is disabled for this mailbox or organization (535 5.7.139).",
+      ),
+    );
+    render(<MicrosoftImapSetup initialEmail="alice@contoso.com" onConnected={vi.fn()} />);
+    await screen.findByRole("radio", { name: /Built-in Microsoft Sign-In/ });
+    await clickConnect();
+    expect(await screen.findByRole("alert")).toHaveTextContent("535 5.7.139");
+    expect(
+      screen.getByText("How to enable IMAP and Authenticated SMTP in Microsoft 365"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Set-CASMailbox -Identity alice@contoso\.com -ImapEnabled \$true/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Set-CASMailbox -Identity alice@contoso\.com -SmtpClientAuthenticationDisabled \$false/),
+    ).toBeInTheDocument();
+  });
+
+  it("hides Microsoft 365 protocol guidance for unrelated errors", async () => {
+    mockEntraClients([], true);
+    vi.spyOn(mailClient, "connectMicrosoftImapAccount").mockRejectedValueOnce(
+      new Error("Could not reach the server. Check the host, port, and that the port is not blocked."),
+    );
+    render(<MicrosoftImapSetup onConnected={vi.fn()} />);
+    await screen.findByRole("radio", { name: /Built-in Microsoft Sign-In/ });
+    await clickConnect();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not reach the server");
+    expect(
+      screen.queryByText("How to enable IMAP and Authenticated SMTP in Microsoft 365"),
+    ).not.toBeInTheDocument();
+  });
 });
