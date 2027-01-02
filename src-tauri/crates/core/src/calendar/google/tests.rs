@@ -2170,3 +2170,79 @@ fn only_a_rejected_refresh_maps_to_reauthentication_required() {
         CalendarError::Other(_)
     ));
 }
+
+#[tokio::test]
+async fn checked_json_classifies_http_statuses_and_decode_errors() {
+    use axum::{http::StatusCode, routing::get, Router};
+    let (origin, server) = crate::test_util::serve(
+        Router::new()
+            .route("/bad-json", get(|| async { (StatusCode::OK, "{not json") }))
+            .route(
+                "/missing",
+                get(|| async { (StatusCode::NOT_FOUND, "missing") }),
+            )
+            .route("/gone", get(|| async { (StatusCode::GONE, "gone") }))
+            .route(
+                "/limited",
+                get(|| async { (StatusCode::TOO_MANY_REQUESTS, "slow") }),
+            )
+            .route(
+                "/fault",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+            )
+            .route(
+                "/unauth",
+                get(|| async { (StatusCode::UNAUTHORIZED, "denied") }),
+            ),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let call = |path: &str| {
+        let client = &client;
+        let url = format!("{origin}{path}");
+        async move {
+            let response = client.get(url).send().await.unwrap();
+            checked_json::<serde_json::Value>(response)
+                .await
+                .unwrap_err()
+        }
+    };
+    assert!(matches!(call("/bad-json").await, CalendarError::Other(_)));
+    assert!(matches!(call("/missing").await, CalendarError::NotFound(_)));
+    assert!(matches!(call("/gone").await, CalendarError::NotFound(_)));
+    assert!(matches!(
+        call("/limited").await,
+        CalendarError::Transient(_)
+    ));
+    assert!(matches!(call("/fault").await, CalendarError::Transient(_)));
+    let unauth = call("/unauth").await;
+    assert!(matches!(unauth, CalendarError::Other(_)));
+    assert!(!unauth.needs_reconnect());
+    server.abort();
+}
+
+#[test]
+fn google_provider_reports_full_capabilities_and_holiday_override() {
+    let provider = GoogleCalendarProvider::new(OAuthCredential::in_memory_for_test(
+        "http://127.0.0.1:1/token",
+        crate::auth::Tokens {
+            access_token: "token".into(),
+            refresh_token: None,
+            expires_at: u64::MAX,
+        },
+    ));
+    assert_eq!(
+        provider.capabilities(),
+        CalendarCapabilities {
+            writable: true,
+            supports_rsvp: true,
+            supports_following_delete: true,
+            supports_guest_availability: true,
+            supports_created_between: true,
+            supports_location_search: true,
+            auto_holiday_feeds: true,
+        }
+    );
+    assert!(provider.is_holiday_calendar("en.usa#holiday@group.v.calendar.google.com"));
+    assert!(!provider.is_holiday_calendar("primary"));
+}

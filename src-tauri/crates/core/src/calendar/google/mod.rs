@@ -1414,7 +1414,13 @@ async fn checked_json<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> CalendarResult<T> {
     if response.status().is_success() {
-        return response.json().await.map_err(transport_error);
+        return response.json().await.map_err(|error| {
+            if error.is_decode() {
+                CalendarError::Other(error.to_string())
+            } else {
+                transport_error(error)
+            }
+        });
     }
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
