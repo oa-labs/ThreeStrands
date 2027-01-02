@@ -17,6 +17,7 @@ import type { Note } from "./domain";
 import { RecordingContext } from "./recordingContext";
 import { recordingController } from "./test/recordingController";
 import { meetingEventReference } from "./meetingNoteEntry";
+import { preparationKey } from "./meetingPrep";
 import type { CalendarAccount, CalendarOption, ScheduleEvent, ThreadTask } from "./domain";
 
 const accounts: CalendarAccount[] = [
@@ -186,7 +187,7 @@ describe("CalendarWeekView", () => {
     const agenda = screen.getByRole("region", { name: "Today's agenda" });
     await within(agenda).findByRole("button", { name: /Morning review/ });
     expectContextRows(agenda);
-    expect(agenda).toHaveTextContent("Tuesday, September 22");
+    expect(agenda).toHaveTextContent("Tue, Sep 22");
     expect([...agenda.querySelectorAll(".context-row-title")].map((row) => row.textContent)).toEqual([
       "Company offsite", "Overnight maintenance", "Morning review", "Lunch", "Afternoon review",
     ]);
@@ -214,17 +215,21 @@ describe("CalendarWeekView", () => {
     expect(screen.getByRole("complementary", { name: "Meeting context" })).toHaveFocus();
   });
 
-  it("offers Add Note in the agenda and the open event's details, and reports which event is open", async () => {
+  it("offers Add Note in the agenda and keeps Prepare in event details", async () => {
     const meeting = { ...event("review", "2026-09-22T09:00:00", "2026-09-22T10:00:00", "Project review"), calendarId: "primary" };
     vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [meeting], errors: [] });
     const onAddNote = vi.fn(), onSelectedEventChange = vi.fn();
-    renderWeek({ onAddNote, onSelectedEventChange });
+    const onPrepare = vi.fn();
+    renderWeek({ onAddNote, onSelectedEventChange, preparation: { key: null, onChange: onPrepare, render: vi.fn() } });
     const agenda = screen.getByRole("region", { name: "Today's agenda" });
     fireEvent.click(await within(agenda).findByRole("button", { name: "Add Note for Project review" }));
     expect(onAddNote).toHaveBeenLastCalledWith(meeting);
+    expect(within(agenda).queryByRole("button", { name: /Prepare/ })).not.toBeInTheDocument();
     fireEvent.click(within(agenda).getByRole("button", { name: /^Project review/ }));
     await screen.findByRole("region", { name: "Project review details" });
     expect(onSelectedEventChange).toHaveBeenLastCalledWith(meeting);
+    fireEvent.click(screen.getByRole("button", { name: "Prepare" }));
+    expect(onPrepare).toHaveBeenCalledExactlyOnceWith(preparationKey(meeting));
     fireEvent.click(screen.getByRole("button", { name: "Add Note" }));
     expect(onAddNote).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Close Event Details" }));
@@ -324,19 +329,36 @@ describe("CalendarWeekView", () => {
       { ...meeting, accountId: "other@example.com", title: "Other review" },
     ], errors: [] });
     renderWeek({ calendars: [
-      primaryCalendar, { ...secondaryCalendar, selected: false },
+      { ...primaryCalendar, name: "JODY@example.com" }, { ...secondaryCalendar, selected: false },
       { ...primaryCalendar, id: "team", name: "Team" },
       { ...primaryCalendar, accountId: "other@example.com", name: "Other" },
     ] });
     const agenda = screen.getByRole("region", { name: "Today's agenda" });
     const work = await within(agenda).findByRole("button", { name: /Work review/ });
-    expect(work).toHaveTextContent("Room A");
-    expect(work).toHaveTextContent("Awaiting response");
-    expect(work).toHaveTextContent("jody@example.com");
+    expect(work).toHaveTextContent("Awaiting response · Room A · Me");
+    expect(work).not.toHaveTextContent("jody@example.com");
     expect(work.querySelector("svg")?.style.getPropertyValue("--calendar-color")).toBe("#1f9a8f");
-    expect(within(agenda).getByRole("button", { name: /Team review/ })).toBeInTheDocument();
-    expect(within(agenda).getByRole("button", { name: /Other review/ })).toHaveTextContent("other@example.com");
+    expect(within(agenda).getByRole("button", { name: /Team review/ })).toHaveTextContent(" · Team");
+    expect(within(agenda).getByRole("button", { name: /Other review/ })).toHaveTextContent(" · Other");
     expect(within(agenda).queryByText("Hidden calendar")).not.toBeInTheDocument();
+    fireEvent.click(work);
+    expect(await screen.findByRole("region", { name: "Work review details" })).toHaveTextContent("jody@example.com");
+  });
+
+  it("recognizes an account address outside the current Mail scope", async () => {
+    const meeting = { ...event("review", "2026-09-22T09:00:00", "2026-09-22T10:00:00", "Another account's review"),
+      accountId: "calendar@example.com", calendarId: "shared", responseStatus: "accepted" as const };
+    vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [meeting], errors: [] });
+    renderWeek({
+      mailAccountIds: ["jody@example.com"],
+      ownAccountEmails: ["jody@example.com", "calendar@example.com", "personal@example.com"],
+      calendars: [primaryCalendar, { ...primaryCalendar, accountId: "calendar@example.com", id: "shared", name: "personal@example.com" }],
+    });
+
+    const agenda = screen.getByRole("region", { name: "Today's agenda" });
+    const row = await within(agenda).findByRole("button", { name: /^Another account's review/ });
+    expect(row).toHaveTextContent("Going · Me");
+    expect(row).not.toHaveTextContent("personal@example.com");
   });
 
   it("loads and retries today's agenda independently when the displayed week doesn't include today", async () => {
@@ -374,7 +396,7 @@ describe("CalendarWeekView", () => {
     expect(screen.getByRole("region", { name: "Today's agenda" })).toHaveTextContent("Tuesday meeting");
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     const agenda = screen.getByRole("region", { name: "Today's agenda" });
-    expect(agenda).toHaveTextContent("Wednesday, September 23");
+    expect(agenda).toHaveTextContent("Wed, Sep 23");
     expect(agenda).toHaveTextContent("Wednesday meeting");
     expect(agenda).not.toHaveTextContent("Tuesday meeting");
     expect(screen.getByText("Sun 20")).toBeInTheDocument();
@@ -1243,11 +1265,11 @@ describe("CalendarWeekView", () => {
       renderWeek({ mailAccountIds: ["jody@example.com"] });
 
       const section = openTasks();
-      await within(section).findByRole("button", { name: /Send invoice/ });
+      await within(section).findByRole("button", { name: /^Send invoice/ });
       expectContextRows(section);
       expect([...section.querySelectorAll(".context-row-title")].map((row) => row.textContent)).toEqual(["Send invoice", "Draft budget", "Clean up notes"]);
-      expect(within(section).getByRole("button", { name: /Send invoice/ }).closest(".context-row")).toHaveTextContent("Due");
-      await waitFor(() => expect(within(section).getByRole("button", { name: /Draft budget/ })).toHaveTextContent("In progress · Booked Wed 10:00 am"));
+      expect(within(section).getByRole("button", { name: /^Send invoice/ }).closest(".context-row")).toHaveTextContent("Due");
+      await waitFor(() => expect(within(section).getByRole("button", { name: /^Draft budget/ })).toHaveTextContent("In progress · Booked Wed 10:00 am"));
       expect(mailClient.listTasks).toHaveBeenCalledWith("jody@example.com");
       // The card sits below the agenda in the same rail.
       const agenda = screen.getByRole("region", { name: "Today's agenda" });
@@ -1262,7 +1284,7 @@ describe("CalendarWeekView", () => {
       renderWeek({ mailAccountIds: [], taskAccountIds: ["cal@example.com"] });
 
       const section = openTasks();
-      await within(section).findByRole("button", { name: /Book the venue/ });
+      await within(section).findByRole("button", { name: /^Book the venue/ });
       expect(mailClient.listTasks).toHaveBeenCalledWith("cal@example.com");
       expect(within(section).queryByRole("button", { name: /Other account/ })).not.toBeInTheDocument();
     });
@@ -1283,7 +1305,10 @@ describe("CalendarWeekView", () => {
       const onCreated = vi.fn();
       const { container } = renderWeek({ mailAccountIds: ["jody@example.com"], onNotice, onCreated });
       const column = tuesdayColumn(container);
-      const row = (await within(openTasks()).findByRole("button", { name: /Write proposal/ })).closest<HTMLElement>(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).closest<HTMLElement>(".context-row")!;
+
+      dragTask(within(row).getByRole("button", { name: "Schedule Write proposal" }), column, 9.25 * 64);
+      expect(container.querySelector(".calendar-create-selection")).not.toBeInTheDocument();
 
       dragTask(row, column, 9.25 * 64);
       expect(row).toHaveClass("calendar-task-dragging");
@@ -1319,7 +1344,7 @@ describe("CalendarWeekView", () => {
       const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(event("block", "2026-09-22T13:00:00", "2026-09-22T13:30:00"));
       const { container } = renderWeek({ accounts: otherAccounts, calendars: otherCalendars, mailAccountIds: ["jody@example.com", "work@example.com"], onNotice: vi.fn() });
       const column = tuesdayColumn(container);
-      const row = (await within(openTasks()).findByRole("button", { name: /Write proposal/ })).closest<HTMLElement>(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).closest<HTMLElement>(".context-row")!;
       expect(row).toHaveTextContent("work@example.com");
 
       dragTask(row, column, 13 * 64);
@@ -1334,7 +1359,7 @@ describe("CalendarWeekView", () => {
       const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(event("block", "2026-09-22T23:30:00", "2026-09-23T00:00:00"));
       const { container } = renderWeek({ mailAccountIds: ["jody@example.com"], onNotice: vi.fn() });
       const column = tuesdayColumn(container);
-      const row = (await within(openTasks()).findByRole("button", { name: /Write proposal/ })).closest<HTMLElement>(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).closest<HTMLElement>(".context-row")!;
       dragTask(row, column, 23.9 * 64);
       fireEvent.pointerUp(document.body, { pointerId: 7, clientX: 50, clientY: 23.9 * 64 });
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
@@ -1347,7 +1372,7 @@ describe("CalendarWeekView", () => {
       const create = vi.spyOn(mailClient, "createCalendarEvent");
       const { container } = renderWeek({ mailAccountIds: ["jody@example.com"], onNotice: vi.fn() });
       const column = tuesdayColumn(container);
-      const row = (await within(openTasks()).findByRole("button", { name: /Write proposal/ })).closest<HTMLElement>(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).closest<HTMLElement>(".context-row")!;
 
       dragTask(row, null, 9 * 64);
       expect(container.querySelector(".calendar-create-selection")).not.toBeInTheDocument();
@@ -1374,12 +1399,15 @@ describe("CalendarWeekView", () => {
       expect(create).not.toHaveBeenCalled();
     });
 
-    it("opens New Event for a clicked task at the coming half hour, tagged with the task", async () => {
+    it.each(["Write proposal", "Schedule Write proposal"])("opens New Event from %s at the coming half hour, tagged with the task", async (name) => {
       vi.setSystemTime(new Date(2026, 8, 22, 14, 40));
       vi.mocked(mailClient.listTasks).mockResolvedValue([proposal]);
       const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(event("block", "2026-09-22T15:00:00", "2026-09-22T15:30:00", "Write proposal"));
       renderWeek({ mailAccountIds: ["jody@example.com"] });
-      fireEvent.click(await within(openTasks()).findByRole("button", { name: /Write proposal/ }));
+      const trigger = await within(openTasks()).findByRole("button", { name });
+      const hint = within(openTasks()).getByText("Drag a task onto the calendar to block 30 min.");
+      expect(trigger.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(trigger);
 
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
       expect(within(dialog).getByLabelText("Title")).toHaveValue("Write proposal");
@@ -1396,7 +1424,7 @@ describe("CalendarWeekView", () => {
       const onNotice = vi.fn();
       const { container } = renderWeek({ calendars: calendars.map((calendar) => ({ ...calendar, writable: false })), mailAccountIds: ["jody@example.com"], onNotice });
       const column = tuesdayColumn(container);
-      const row = (await within(openTasks()).findByRole("button", { name: /Write proposal/ })).closest<HTMLElement>(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).closest<HTMLElement>(".context-row")!;
       dragTask(row, column, 9 * 64);
       fireEvent.pointerUp(document.body, { pointerId: 7, clientX: 50, clientY: 9 * 64 });
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Connect a Google Calendar account with event access to book time for tasks" }));
@@ -1425,7 +1453,8 @@ describe("CalendarWeekView", () => {
       expect(done.closest(".context-row")).toHaveClass("context-task-done");
       expect([...openTasks().querySelectorAll(".context-row-title")].map((row) => row.textContent)).toEqual(["Write proposal", "Draft budget"]);
       // A finished task can no longer be booked by clicking it.
-      expect(within(openTasks()).queryByRole("button", { name: /Write proposal/ })).not.toBeInTheDocument();
+      expect(within(openTasks()).queryByRole("button", { name: /^Write proposal/ })).not.toBeInTheDocument();
+      expect(within(openTasks()).queryByRole("button", { name: "Schedule Write proposal" })).not.toBeInTheDocument();
 
       act(() => { vi.advanceTimersByTime(DONE_TASK_LINGER_MS); });
       expect(within(openTasks()).queryByText("Write proposal")).not.toBeInTheDocument();
@@ -1445,7 +1474,7 @@ describe("CalendarWeekView", () => {
       fireEvent.click(await within(openTasks()).findByRole("checkbox", { name: "Mark Draft budget not done" }));
       await waitFor(() => expect(setStatus).toHaveBeenLastCalledWith("doing", "in_progress"));
       await waitFor(() => expect(onTasksChanged).toHaveBeenCalledTimes(2));
-      const row = await within(openTasks()).findByRole("button", { name: /Draft budget/ });
+      const row = await within(openTasks()).findByRole("button", { name: /^Draft budget/ });
       expect(row).toHaveTextContent("In progress");
       expect(row.closest(".context-row")).not.toHaveClass("context-task-done");
     });
@@ -1498,7 +1527,7 @@ describe("CalendarWeekView", () => {
       const setStatus = vi.spyOn(mailClient, "setTaskStatus").mockResolvedValue({ ...proposal, status: "completed" });
       const onTasksChanged = vi.fn();
       renderWeek({ mailAccountIds: ["jody@example.com"], onTasksChanged });
-      await within(openTasks()).findByRole("button", { name: /Write proposal/ });
+      await within(openTasks()).findByRole("button", { name: /^Write proposal/ });
       fireEvent.click(await calendarGrid().findByRole("button", { name: "Write proposal" }));
 
       const booked = await screen.findByRole("region", { name: "Task" });
@@ -1514,10 +1543,10 @@ describe("CalendarWeekView", () => {
       ], errors: [] });
       const onEditTask = vi.fn();
       renderWeek({ mailAccountIds: ["jody@example.com"], onEditTask });
-      await within(openTasks()).findByRole("button", { name: /Write proposal/ });
+      await within(openTasks()).findByRole("button", { name: /^Write proposal/ });
       fireEvent.click(await calendarGrid().findByRole("button", { name: "Write proposal" }));
       const booked = await screen.findByRole("region", { name: "Task" });
-      fireEvent.click(within(booked).getByRole("button", { name: /Write proposal/ }));
+      fireEvent.click(within(booked).getByRole("button", { name: /^Write proposal/ }));
       expect(onEditTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "proposal" }));
     });
   });
@@ -1537,10 +1566,10 @@ describe("CalendarWeekView", () => {
       vi.mocked(mailClient.listTasks).mockResolvedValue([mailTask]);
       vi.mocked(mailClient.listNoteTasks).mockResolvedValue([record(), record({ id: "note:n1:m2", markerId: "m2", title: "Done already", checked: true })]);
       renderWeek({ mailAccountIds: ["jody@example.com"] });
-      const row = (await within(openTasks()).findByRole("button", { name: /Draft launch post/ })).closest(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Draft launch post/ })).closest(".context-row")!;
       expect(row).toHaveTextContent("Note · Launch plan");
       expect(row).not.toHaveTextContent("jody@example.com");
-      expect(within(openTasks()).getByRole("button", { name: /Write proposal/ })).toBeInTheDocument();
+      expect(within(openTasks()).getByRole("button", { name: /^Write proposal/ })).toBeInTheDocument();
       expect(within(openTasks()).queryByText("Done already")).not.toBeInTheDocument();
     });
 
@@ -1573,7 +1602,7 @@ describe("CalendarWeekView", () => {
       const { container } = renderWeek({ mailAccountIds: ["jody@example.com"], onNotice: vi.fn() });
       const column = container.querySelectorAll<HTMLElement>(".calendar-week-column")[2]!;
       vi.spyOn(column, "getBoundingClientRect").mockReturnValue({ top: 0 } as DOMRect);
-      const row = (await within(openTasks()).findByRole("button", { name: /Draft launch post/ })).closest<HTMLElement>(".context-row")!;
+      const row = (await within(openTasks()).findByRole("button", { name: /^Draft launch post/ })).closest<HTMLElement>(".context-row")!;
       document.elementFromPoint = vi.fn(() => column);
       fireEvent.pointerDown(row, { button: 0, pointerId: 7, clientX: 900, clientY: 10 });
       fireEvent.pointerMove(document.body, { pointerId: 7, clientX: 50, clientY: 9 * 64 });
@@ -1589,7 +1618,7 @@ describe("CalendarWeekView", () => {
       ], errors: [] });
       const patch = vi.spyOn(mailClient, "patchNoteItem").mockResolvedValue({ updatedAt: "2026-09-22T14:30:01Z" } as Note);
       renderWeek({ mailAccountIds: ["jody@example.com"] });
-      await waitFor(() => expect(within(openTasks()).getByRole("button", { name: /Draft launch post/ })).toHaveTextContent("Booked Wed 10:00 am"));
+      await waitFor(() => expect(within(openTasks()).getByRole("button", { name: /^Draft launch post/ })).toHaveTextContent("Booked Wed 10:00 am"));
       fireEvent.click(await calendarGrid().findByRole("button", { name: "Draft launch post" }));
       const booked = await screen.findByRole("region", { name: "Task" });
       expect(booked).toHaveTextContent("Note · Launch plan");
@@ -1602,24 +1631,24 @@ describe("CalendarWeekView", () => {
       await within(openTasks()).findByText("No open tasks.");
       vi.mocked(mailClient.listNoteTasks).mockResolvedValue([record()]);
       act(() => { void notesChanged("n1"); });
-      expect(await within(openTasks()).findByRole("button", { name: /Draft launch post/ })).toBeInTheDocument();
+      expect(await within(openTasks()).findByRole("button", { name: /^Draft launch post/ })).toBeInTheDocument();
     });
 
     it("keeps account tasks when note tasks fail to load, and Try Again reloads both", async () => {
       vi.mocked(mailClient.listTasks).mockResolvedValue([mailTask]);
       vi.mocked(mailClient.listNoteTasks).mockRejectedValueOnce(new Error("notes offline"));
       renderWeek({ mailAccountIds: ["jody@example.com"] });
-      expect(await within(openTasks()).findByRole("button", { name: /Write proposal/ })).toBeInTheDocument();
+      expect(await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).toBeInTheDocument();
       vi.mocked(mailClient.listNoteTasks).mockResolvedValue([record()]);
       fireEvent.click(await within(openTasks()).findByRole("button", { name: "Try Again" }));
-      expect(await within(openTasks()).findByRole("button", { name: /Draft launch post/ })).toBeInTheDocument();
+      expect(await within(openTasks()).findByRole("button", { name: /^Draft launch post/ })).toBeInTheDocument();
       expect(within(openTasks()).queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
     });
 
     it("keeps note tasks listed whichever accounts are shown, as Today does", async () => {
       vi.mocked(mailClient.listNoteTasks).mockResolvedValue([record()]);
       renderWeek({ mailAccountIds: [] });
-      expect(await within(openTasks()).findByRole("button", { name: /Draft launch post/ })).toBeInTheDocument();
+      expect(await within(openTasks()).findByRole("button", { name: /^Draft launch post/ })).toBeInTheDocument();
     });
   });
 

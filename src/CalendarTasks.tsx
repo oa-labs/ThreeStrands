@@ -185,9 +185,9 @@ export function CalendarTasks({ tasks, loading, error, reload, events, now, mult
       dateClassName={due && !done && isOverdue(task) ? "task-due-overdue" : undefined}
       detail={detail || undefined}
       onActivate={done ? undefined : () => onSchedule(task)}
-      // A press on the checkbox only ticks it; the rest of the row drags.
+      trailing={done ? undefined : <button type="button" className="btn btn-sm btn-ghost" aria-label={`Schedule ${task.title}`} onClick={() => onSchedule(task)}>Schedule</button>}
       onPointerDown={done ? undefined : (event) => {
-        if (!(event.target instanceof Element && event.target.closest(".context-row-control"))) onDragStart(task, event);
+        if (!(event.target instanceof Element && event.target.closest(".context-row-control, .context-row-trailing"))) onDragStart(task, event);
       }}
     />;
   });
@@ -196,7 +196,7 @@ export function CalendarTasks({ tasks, loading, error, reload, events, now, mult
     id="calendar-open-tasks"
     title="Open tasks"
     count={openCount}
-    note={openCount ? `Drag any task onto the calendar to block ${TASK_BLOCK_MINUTES} minutes to work on it.` : undefined}
+    closing={openCount ? <p className="context-section-note">Drag a task onto the calendar to block {TASK_BLOCK_MINUTES} min.</p> : undefined}
     rows={rows}
     limit={OPEN_TASK_ROWS}
     footer={<>

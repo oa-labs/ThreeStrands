@@ -40,6 +40,8 @@ type AgendaProps = {
   id?: string;
   /** Names the day under the heading; left out where the page already says which day it is. */
   showDate?: boolean;
+  /** The Calendar sidebar uses a short date and compact source labels for these accounts. */
+  compactAccountEmails?: readonly string[];
   /** Says which meetings overlap another, and which of those are recorded. */
   markConflicts?: boolean;
   /** Offers Add Note on each event that a note can link. */
@@ -145,7 +147,7 @@ function TodayAgenda(props: AgendaProps) {
   return <Agenda {...props} schedule={schedule} />;
 }
 
-function Agenda({ pullToRefresh = true, today, calendars, onOpenEvent, onAddNote, onPrepare, taskFor, onOpenTask, selectedKey = null, describe, now, day = "today", id, showDate = true, markConflicts = false, workingLocation, calendarFilterKey, onVisibleEventsChange, schedule: { events, loading, error, reload, refresh: refreshSchedule } }: AgendaProps & { schedule: Schedule }) {
+function Agenda({ pullToRefresh = true, today, calendars, onOpenEvent, onAddNote, onPrepare, taskFor, onOpenTask, selectedKey = null, describe, now, day = "today", id, showDate = true, compactAccountEmails, markConflicts = false, workingLocation, calendarFilterKey, onVisibleEventsChange, schedule: { events, loading, error, reload, refresh: refreshSchedule } }: AgendaProps & { schedule: Schedule }) {
   const agendaRef = useRef<HTMLElement>(null);
   const refresh = useCallback(async () => { if (refreshSchedule) await refreshSchedule(); else reload(); }, [refreshSchedule, reload]);
   const pull = usePullToRefresh(agendaRef, pullToRefresh ? refresh : undefined);
@@ -167,6 +169,7 @@ function Agenda({ pullToRefresh = true, today, calendars, onOpenEvent, onAddNote
   const multipleAccounts = new Set(visibleCalendars.map((calendar) => calendar.accountId)).size > 1;
   // One calendar needs no name on each row; the name (often the account address) only tells calendars apart.
   const multipleCalendars = new Set(agenda.map((event) => `${event.accountId}\u0000${event.calendarId}`)).size > 1;
+  const ownEmails = new Set(compactAccountEmails?.map((email) => email.toLocaleLowerCase()));
   const conflicts = markConflicts ? agendaConflicts(agenda) : new Map<ScheduleEvent, ScheduleEvent[]>();
   const pastCount = now ? agenda.filter((event) => isPastEvent(event, now)).length : 0;
   // All-day events list first and are never past during their day, so the
@@ -182,7 +185,14 @@ function Agenda({ pullToRefresh = true, today, calendars, onOpenEvent, onAddNote
     const conflict = overlapping.length
       ? [`Overlaps ${overlapping.map((other) => other.title).join(", ")}`, mentionsRecording(event) ? "Recorded" : null]
       : [];
-    const detail = [formatEventTime(event), describe?.(event), ...conflict, event.location, multipleCalendars ? calendar?.name : null, account, responseLabel(event)].filter(Boolean).join(" · ");
+    const response = responseLabel(event);
+    const source = multipleCalendars || multipleAccounts ? calendar?.name || event.accountId : null;
+    const detail = [
+      formatEventTime(event), describe?.(event), ...conflict,
+      ...(compactAccountEmails
+        ? [response, event.location, source && ownEmails.has(source.toLocaleLowerCase()) ? "Me" : source]
+        : [event.location, multipleCalendars ? calendar?.name : null, account, response]),
+    ].filter(Boolean).join(" · ");
     const key = preparationKey(event);
     const isSelected = selectedKey !== null && key === selectedKey;
     const bookedTask = onOpenTask ? taskFor?.(event) : undefined;
@@ -205,7 +215,7 @@ function Agenda({ pullToRefresh = true, today, calendars, onOpenEvent, onAddNote
   });
   if (now && pastCount > 0 && pastCount === agenda.length) rows.push(<NowDivider key="now" now={now} />);
   const text = AGENDA_TEXT[day];
-  const dateText = showDate ? today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }) : null;
+  const dateText = showDate ? today.toLocaleDateString(undefined, { weekday: compactAccountEmails ? "short" : "long", month: compactAccountEmails ? "short" : "long", day: "numeric" }) : null;
   const dateNote = dateText || workingLocation
     // One element, so the note's flex layout cannot strand the separator from the location.
     ? <span>{dateText}{dateText && workingLocation ? " · " : null}{workingLocation ? <span className="agenda-working-location"><WorkingLocationIcon type={workingLocation.workingLocationType} />{workingLocation.title}</span> : null}</span>
