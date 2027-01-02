@@ -39,6 +39,7 @@ export function AccountDisconnectConfirm({
   email,
   disabled,
   inSyncGroup,
+  provider,
   onCancel,
   onDisconnect,
   onRemoveEverywhere,
@@ -47,11 +48,12 @@ export function AccountDisconnectConfirm({
   email: string;
   disabled: boolean;
   inSyncGroup: boolean;
+  provider?: string;
   onCancel(): void;
   onDisconnect(): void;
   onRemoveEverywhere(): void;
 }) {
-  const service = kind === "mail" ? "your mail server" : "Google Calendar";
+  const service = kind === "mail" ? "your mail server" : provider === "microsoft" ? "Microsoft Calendar" : "Google Calendar";
   const [confirmingEverywhere, setConfirmingEverywhere] = useState(false);
 
   if (inSyncGroup && confirmingEverywhere) {

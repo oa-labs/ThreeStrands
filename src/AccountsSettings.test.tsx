@@ -1138,6 +1138,7 @@ describe("Microsoft 365 mail accounts", () => {
     createdAt: "2026-10-08T12:00:00Z",
     orgId: null,
     mailAccounts: ["me@outlook.com"],
+    calendarAccounts: [],
   };
 
   function mockMicrosoftClients(clients: typeof orgClient[], bundled: boolean) {

@@ -272,4 +272,20 @@ describe("useCalendarAccounts", () => {
     expect(addCalendarAccount).toHaveBeenCalledWith("org-client-1");
     expect(reconnectCalendarAccount).toHaveBeenCalledWith(work.email, { useDefaultClient: true });
   });
+
+  it("forwards the Microsoft provider when adding a calendar account", async () => {
+    const addCalendarAccount = vi.spyOn(mailClient, "addCalendarAccount").mockResolvedValue(work);
+    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([work]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [], failures: [] });
+    const { result } = renderHook(() => useCalendarAccounts());
+    await waitFor(() => expect(result.current.accounts).toEqual([work]));
+
+    await act(async () => {
+      await result.current.add("ms-client-1", "microsoft");
+      await result.current.add(undefined, "microsoft");
+    });
+
+    expect(addCalendarAccount).toHaveBeenCalledWith("ms-client-1", "microsoft");
+    expect(addCalendarAccount).toHaveBeenCalledWith(undefined, "microsoft");
+  });
 });

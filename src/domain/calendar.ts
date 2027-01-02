@@ -31,11 +31,13 @@ export type OpenedCalendarFile = {
   error: string | null;
 };
 
+export type CalendarProvider = "google" | "microsoft";
+
 export type CalendarAccount = {
   email: string;
   connectedAt: string;
   status: "connected" | "needs_reauth";
-  provider?: string;
+  provider?: CalendarProvider;
   oauthClientId?: string | null;
   oauthClientName?: string | null;
   oauthClientMissing?: boolean;

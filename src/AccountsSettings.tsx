@@ -15,7 +15,8 @@ import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { ImapAccountSetup } from "./ImapAccountSetup";
-import { MicrosoftEntraClientPicker, MicrosoftImapSetup } from "./MicrosoftImapSetup";
+import { MicrosoftEntraClientPicker } from "./MicrosoftOAuthClientPicker";
+import { MicrosoftImapSetup } from "./MicrosoftImapSetup";
 
 /** A Microsoft OAuth IMAP account reconnects through Microsoft sign-in, never the password editor. */
 function isMicrosoftOAuthImap(account: Account): boolean {

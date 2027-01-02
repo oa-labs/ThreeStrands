@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALENDAR_COLORS_KEY, resetCalendarColorsForTests } from "./calendarColors";
-import type { CalendarAccount, CalendarOption } from "./domain";
+import { mailClient } from "./data/client";
+import type { CalendarAccount, CalendarOption, MicrosoftOAuthClientSummary } from "./domain";
 import { CalendarAccountsSettings } from "./CalendarAccountsSettings";
 import * as replicatedSync from "./replicatedSync";
 
@@ -796,5 +797,274 @@ describe("calendar account order", () => {
       fireEvent.click(within(cardNoDefault).getByRole("button", { name: "Reconnect Calendar" }));
     });
     expect(onReconnect).toHaveBeenCalledWith("joelreed@openarc.net", { oauthClientId: orgClient.clientId });
+  });
+});
+
+describe("Microsoft calendar accounts", () => {
+  const msOrgClient: MicrosoftOAuthClientSummary = {
+    clientId: "org-microsoft-client",
+    tenantId: "common",
+    displayName: "Contoso Entra",
+    createdAt: "2026-10-08T12:00:00Z",
+    orgId: null,
+    mailAccounts: [],
+    calendarAccounts: [],
+  };
+
+  function mockMicrosoftClients(clients: MicrosoftOAuthClientSummary[], bundled: boolean) {
+    vi.spyOn(mailClient, "listMicrosoftOAuthClients").mockResolvedValue(clients);
+    vi.spyOn(mailClient, "googleAuthStatus").mockResolvedValue({
+      configured: false,
+      connected: false,
+      microsoftOAuthConfigured: bundled || clients.length > 0,
+      bundledMicrosoft: bundled,
+    });
+  }
+
+  function renderSettings(props: {
+    accounts?: CalendarAccount[];
+    calendars?: CalendarOption[];
+    authStatus?: Parameters<typeof CalendarAccountsSettings>[0]["authStatus"];
+    oauthClients?: ReturnType<typeof makeOauthClients>;
+    onAdd?: (oauthClientId?: string, provider?: "google" | "microsoft") => Promise<void>;
+    onReconnect?: (email: string, options?: { oauthClientId?: string; useDefaultClient?: boolean }) => Promise<void>;
+  } = {}) {
+    const onAdd = props.onAdd ?? vi.fn().mockResolvedValue(undefined);
+    const onReconnect = props.onReconnect ?? vi.fn().mockResolvedValue(undefined);
+    render(
+      <CalendarAccountsSettings
+        authStatus={props.authStatus ?? {
+          configured: true, connected: false, gmailConfigured: false,
+          calendarConfigured: true, bundledCalendar: true, envOverride: false,
+          microsoftOAuthConfigured: true,
+        }}
+        oauthClients={props.oauthClients}
+        accounts={props.accounts ?? []}
+        calendars={props.calendars ?? []}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={onAdd}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+    return { onAdd, onReconnect };
+  }
+
+  function setupPanel() {
+    return document.querySelector(".account-setup-panel") as HTMLElement;
+  }
+
+  it("connects a Microsoft calendar with the built-in client", async () => {
+    mockMicrosoftClients([], true);
+    const { onAdd } = renderSettings();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Microsoft Calendar" }));
+    expect(await screen.findByRole("radio", { name: /Built-in Microsoft Sign-In/ })).toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(within(setupPanel()).getByRole("button", { name: "Connect Microsoft Calendar" }));
+    });
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith(undefined, "microsoft"));
+    await waitFor(() => expect(screen.queryByRole("radio", { name: /Built-in Microsoft Sign-In/ })).not.toBeInTheDocument());
+  });
+
+  it("connects a Microsoft calendar with a saved organization client", async () => {
+    mockMicrosoftClients([msOrgClient], false);
+    const onAdd = vi.fn().mockResolvedValue(undefined);
+    renderSettings({ onAdd });
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Microsoft Calendar" }));
+    expect(await screen.findByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(within(setupPanel()).getByRole("button", { name: "Connect Microsoft Calendar" }));
+    });
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith(msOrgClient.clientId, "microsoft"));
+  });
+
+  it("restores focus to the trigger when cancelling Microsoft connect", async () => {
+    mockMicrosoftClients([], true);
+    renderSettings();
+    const trigger = screen.getByRole("button", { name: "Connect Microsoft Calendar" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("radio", { name: /Built-in Microsoft Sign-In/ })).toBeInTheDocument();
+
+    fireEvent.click(within(setupPanel()).getByRole("button", { name: "Cancel" }));
+    expect(trigger).toHaveFocus();
+    expect(screen.queryByRole("radio", { name: /Built-in Microsoft Sign-In/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the Microsoft and Google add pickers mutually exclusive", async () => {
+    mockMicrosoftClients([], true);
+    const oauthClients = makeOauthClients([{
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    }]);
+    renderSettings({
+      oauthClients,
+      authStatus: {
+        configured: false, connected: false, gmailConfigured: false,
+        calendarConfigured: false, bundledCalendar: false, envOverride: false,
+        microsoftOAuthConfigured: true,
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
+    expect(await screen.findByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Microsoft Calendar" }));
+    expect(await screen.findByRole("radio", { name: /Built-in Microsoft Sign-In/ })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Choose a Google Sign-In Setup" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
+    expect(await screen.findByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Built-in Microsoft Sign-In/ })).not.toBeInTheDocument();
+  });
+
+  it("shows a connected Microsoft calendar card and names Microsoft on disconnect", async () => {
+    const account = {
+      email: "user@outlook.com", status: "connected", provider: "microsoft",
+      oauthClientId: msOrgClient.clientId, oauthClientName: "Contoso Entra", oauthClientMissing: false,
+    } as CalendarAccount;
+    renderSettings({
+      accounts: [account],
+      calendars: [{ id: "ms-cal-user@outlook.com", accountId: account.email, name: "Calendar", primary: true, selected: true, writable: true }],
+    });
+
+    const card = screen.getByTitle(account.email).closest(".account-card") as HTMLElement;
+    const subtitle = card.querySelector(".account-card-email") as HTMLElement;
+    expect(subtitle).toHaveTextContent("Microsoft Calendar");
+    expect(subtitle).toHaveTextContent("Uses Contoso Entra");
+    expect(subtitle).toHaveTextContent("1 of 1 calendar shown");
+    expect(within(card).getByRole("checkbox", { name: "Calendar (Primary)" })).toBeChecked();
+
+    openMoreAction(account.email, "Disconnect…");
+    const confirmation = within(card).getByRole("group", { name: "Disconnect calendar account confirmation" });
+    expect(confirmation).toHaveTextContent("Nothing is deleted from Microsoft Calendar.");
+  });
+
+  it("reconnects a Microsoft calendar directly when its client is present", async () => {
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const account = {
+      email: "user@outlook.com", status: "needs_reauth", provider: "microsoft",
+      oauthClientId: msOrgClient.clientId, oauthClientName: "Contoso Entra", oauthClientMissing: false,
+    } as CalendarAccount;
+    renderSettings({ accounts: [account], onReconnect });
+    const card = screen.getByTitle(account.email).closest(".account-card") as HTMLElement;
+
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Reconnect" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith(account.email);
+  });
+
+  it("opens the Entra picker for a missing Microsoft client and restores reconnect focus on cancel", async () => {
+    mockMicrosoftClients([msOrgClient], true);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const account = {
+      email: "user@contoso.com", status: "needs_reauth", provider: "microsoft",
+      oauthClientId: "gone-client", oauthClientMissing: true,
+    } as CalendarAccount;
+    renderSettings({ accounts: [account], onReconnect });
+    const card = screen.getByTitle(account.email).closest(".account-card") as HTMLElement;
+    expect(card.querySelector(".account-card-email")).toHaveTextContent("Microsoft Entra setup missing");
+
+    fireEvent.click(within(card).getByRole("button", { name: "Reconnect" }));
+    expect(await within(card).findByRole("radio", { name: /Built-in Microsoft Sign-In/ })).toBeChecked();
+    expect(within(card).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(within(card).getByRole("button", { name: "Reconnect" })).toHaveFocus();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Reconnect" }));
+    await within(card).findByRole("radio", { name: /Built-in Microsoft Sign-In/ });
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Reconnect Calendar" }));
+    });
+    await waitFor(() => expect(onReconnect).toHaveBeenCalledWith(account.email, { useDefaultClient: true }));
+  });
+
+  it("switches a Microsoft calendar between its organization client and the built-in default", async () => {
+    mockMicrosoftClients([msOrgClient], true);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const account = {
+      email: "user@outlook.com", status: "connected", provider: "microsoft",
+      oauthClientId: msOrgClient.clientId, oauthClientName: "Contoso Entra", oauthClientMissing: false,
+    } as CalendarAccount;
+    renderSettings({ accounts: [account], onReconnect });
+    const card = screen.getByTitle(account.email).closest(".account-card") as HTMLElement;
+
+    openMoreAction(account.email, "Change Microsoft Entra Client…");
+    expect(await within(card).findByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    fireEvent.click(within(card).getByRole("radio", { name: /Built-in Microsoft Sign-In/ }));
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Reconnect Calendar" }));
+    });
+    await waitFor(() => expect(onReconnect).toHaveBeenCalledWith(account.email, { useDefaultClient: true }));
+
+    openMoreAction(account.email, "Change Microsoft Entra Client…");
+    expect(await within(card).findByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Reconnect Calendar" }));
+    });
+    await waitFor(() => expect(onReconnect).toHaveBeenCalledWith(account.email, { oauthClientId: msOrgClient.clientId }));
+  });
+
+  it("does not restrict a @gmail.com Microsoft account to the default sign-in", async () => {
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const account = {
+      email: "user@gmail.com", status: "needs_reauth", provider: "microsoft",
+      oauthClientId: msOrgClient.clientId, oauthClientName: "Contoso Entra", oauthClientMissing: false,
+    } as CalendarAccount;
+    renderSettings({
+      accounts: [account],
+      onReconnect,
+      oauthClients: makeOauthClients([{
+        clientId: "org.apps.googleusercontent.com",
+        displayName: "Acme Org",
+        projectId: "acme-cal",
+        createdAt: "2026-11-29T00:00:00Z",
+        secretAvailable: true,
+        mailAccounts: [],
+        calendarAccounts: [],
+      }]),
+    });
+    const card = screen.getByTitle(account.email).closest(".account-card") as HTMLElement;
+
+    fireEvent.click(within(card).getByRole("button", { name: `More actions for ${account.email}` }));
+    expect(screen.getByRole("menuitem", { name: "Change Microsoft Entra Client…" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Change Google Sign-in Setup…" })).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Reconnect" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith(account.email);
+    expect(onReconnect).not.toHaveBeenCalledWith(account.email, { useDefaultClient: true });
+  });
+
+  it("hides the Google setup notice when Microsoft sign-in is configured", () => {
+    renderSettings({
+      accounts: [],
+      authStatus: {
+        configured: true, connected: false, gmailConfigured: false,
+        calendarConfigured: false, bundledCalendar: false, envOverride: false,
+        microsoftOAuthConfigured: true,
+      },
+    });
+    expect(screen.getByRole("heading", { name: "Connected Calendars" })).toBeInTheDocument();
+    expect(screen.queryByText("Google Calendar setup is needed")).not.toBeInTheDocument();
+    expect(screen.getByText(/Connect Google Calendar or Microsoft Calendar/)).toBeInTheDocument();
   });
 });

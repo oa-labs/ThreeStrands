@@ -27,6 +27,7 @@ export type MicrosoftOAuthClientSummary = {
   createdAt: string;
   orgId: string | null;
   mailAccounts: string[];
+  calendarAccounts: string[];
 };
 
 export type ParsedGoogleOAuthFile = {
@@ -105,7 +106,7 @@ export type AuthStatus = {
   calendarConfigured?: boolean;
   bundledCalendar?: boolean;
   envOverride?: boolean;
-  /** A Microsoft Entra client (bundled or saved) can sign in to Outlook.com / Microsoft 365 IMAP. */
+  /** A Microsoft Entra client (bundled or saved) can sign in to Outlook.com / Microsoft 365 mail and calendar. */
   microsoftOAuthConfigured?: boolean;
   /** The built-in default Microsoft Entra client is present in this build. */
   bundledMicrosoft?: boolean;

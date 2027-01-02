@@ -3,9 +3,10 @@ import { calendarsForAccount } from "./calendarVisibility";
 import { CircleAlert, CalendarDays, ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { CalendarColorRow } from "./CalendarColorMenu";
 import { useEffect, useId, useRef, useState } from "react";
-import type { Account, AuthStatus, CalendarAccount, CalendarOption } from "./domain";
+import type { Account, AuthStatus, CalendarAccount, CalendarOption, CalendarProvider } from "./domain";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
+import { MicrosoftOAuthClientPicker } from "./MicrosoftOAuthClientPicker";
 import { isPublicGmailAddress } from "./emailAddress";
 import { AccountMark } from "./AccountMark";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
@@ -61,7 +62,7 @@ export function CalendarAccountsSettings({
   /** Per-account listing failures, keyed by account email. Whole-call failures stay in `calendarsError`. */
   calendarFailures?: Record<string, string>;
   calendarsLoaded: boolean;
-  onAdd(oauthClientId?: string): Promise<void>;
+  onAdd(oauthClientId?: string, provider?: CalendarProvider): Promise<void>;
   onReconnect(
     email: string,
     options?: { oauthClientId?: string; useDefaultClient?: boolean },
@@ -76,7 +77,7 @@ export function CalendarAccountsSettings({
   const sectionId = useId();
   const inSyncGroup = useActiveAccountSyncGroup();
   const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
-  const [addingWithPicker, setAddingWithPicker] = useState(false);
+  const [addingMode, setAddingMode] = useState<"google" | "microsoft" | null>(null);
   const [changingClientEmail, setChangingClientEmail] = useState<string | null>(null);
   const [availabilityAccounts, setAvailabilityAccounts] = useState<string[]>([]);
 
@@ -98,11 +99,11 @@ export function CalendarAccountsSettings({
   }, [changingClientEmail, confirmEmail]);
 
   useEffect(() => {
-    if (!addingWithPicker && pendingRestoreAddFocus.current) {
+    if (addingMode === null && pendingRestoreAddFocus.current) {
       pendingRestoreAddFocus.current = false;
       addTriggerRef.current?.focus();
     }
-  }, [addingWithPicker]);
+  }, [addingMode]);
 
   const hasImportedClients = (oauthClients?.clients.length ?? 0) > 0;
   const hasDefaultClient = Boolean(authStatus?.bundledCalendar || authStatus?.envOverride);
@@ -117,11 +118,11 @@ export function CalendarAccountsSettings({
     error && accounts.some((account) => errorKey === account.email || errorKey === `reconnect:${account.email}`),
   );
 
-  const toggleAddPicker = () => {
-    if (!addingWithPicker) {
+  const toggleAddPicker = (mode: "google" | "microsoft") => {
+    if (addingMode !== mode) {
       addTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
-    setAddingWithPicker((current) => !current);
+    setAddingMode((current) => current === mode ? null : mode);
   };
 
   const move = (index: number, direction: -1 | 1) => {
@@ -134,9 +135,9 @@ export function CalendarAccountsSettings({
     <section className="settings-section accounts-manager" aria-label="Calendar Accounts">
       <div className="accounts-manager-header">
         <div>
-          <h3>Google Calendar</h3>
+          <h3>Connected Calendars</h3>
           <p className="settings-hint">
-            Calendar access is connected separately from mail and can create events.
+            Google Calendar and Outlook.com / Microsoft 365 calendars are connected separately from mail.
             Each account gets its own Calendar consent and keychain credential.
             {authStatus?.bundledCalendar
               ? " ThreeStrands’ default sign-in works for personal and work Google accounts; organization setups are optional for Google Workspace."
@@ -148,13 +149,13 @@ export function CalendarAccountsSettings({
             type="button"
             className="btn btn-primary settings-add-account"
             disabled={busyEmail !== null}
-            aria-expanded={oauthClients && !connectWithDefault ? addingWithPicker : undefined}
+            aria-expanded={oauthClients && !connectWithDefault ? addingMode === "google" : undefined}
             onClick={() => {
               if (!oauthClients || connectWithDefault) {
-                setAddingWithPicker(false);
+                setAddingMode(null);
                 void runFor("__add__", () => onAdd());
               } else {
-                toggleAddPicker();
+                toggleAddPicker("google");
               }
             }}
           >
@@ -166,15 +167,24 @@ export function CalendarAccountsSettings({
               type="button"
               className="btn"
               disabled={busyEmail !== null}
-              aria-expanded={addingWithPicker}
-              onClick={toggleAddPicker}
+              aria-expanded={addingMode === "google"}
+              onClick={() => toggleAddPicker("google")}
             >
               Use Workspace Setup…
             </button>
           ) : null}
+          <button
+            type="button"
+            className="btn"
+            disabled={busyEmail !== null}
+            aria-expanded={addingMode === "microsoft"}
+            onClick={() => toggleAddPicker("microsoft")}
+          >
+            Connect Microsoft Calendar
+          </button>
         </div>
       </div>
-      {addingWithPicker && oauthClients ? (
+      {addingMode === "google" && oauthClients ? (
         <div className="account-setup-panel">
           <GoogleOAuthClientPicker
             clients={oauthClients.clients}
@@ -190,12 +200,31 @@ export function CalendarAccountsSettings({
             onCancelStaged={oauthClients.cancelStaged}
             onCancel={() => {
               pendingRestoreAddFocus.current = true;
-              setAddingWithPicker(false);
+              setAddingMode(null);
             }}
             onSubmit={async ({ oauthClientId }) => {
               await runFor("__add__", async () => {
                 await onAdd(oauthClientId);
-                setAddingWithPicker(false);
+                setAddingMode(null);
+              });
+            }}
+          />
+        </div>
+      ) : null}
+      {addingMode === "microsoft" ? (
+        <div className="account-setup-panel">
+          <MicrosoftOAuthClientPicker
+            submitLabel={busyEmail === "__add_microsoft__" ? "Waiting for Microsoft…" : "Connect Microsoft Calendar"}
+            busy={busyEmail !== null}
+            onCancel={() => {
+              pendingRestoreAddFocus.current = true;
+              setAddingMode(null);
+            }}
+            onSubmit={async (oauthClientId) => {
+              await runFor("__add_microsoft__", async () => {
+                await onAdd(oauthClientId || undefined, "microsoft");
+                pendingRestoreAddFocus.current = true;
+                setAddingMode(null);
               });
             }}
           />
@@ -203,7 +232,7 @@ export function CalendarAccountsSettings({
       ) : null}
       {calendarsError ? <p className="form-error" role="alert">{calendarsError}</p> : null}
       {error && !hasAccountError ? <p className="form-error" role="alert">{error}</p> : null}
-      {accounts.length === 0 && authStatus && !authStatus.calendarConfigured && !hasImportedClients ? (
+      {accounts.length === 0 && authStatus && !authStatus.calendarConfigured && !hasImportedClients && !authStatus.microsoftOAuthConfigured ? (
         <div className="notice accounts-config-notice">
           <CircleAlert size={ICON_SIZE.md} />
           <div>
@@ -216,7 +245,7 @@ export function CalendarAccountsSettings({
         <div className="accounts-empty">
           <span className="accounts-empty-icon"><CalendarDays size={ICON_SIZE.lg} /></span>
           <strong>No calendars connected</strong>
-          <p>Connect Google Calendar to use the {formatShortcut("t")} shortcut and see your live schedule.</p>
+          <p>Connect Google Calendar or Microsoft Calendar to use the {formatShortcut("t")} shortcut and see your live schedule.</p>
         </div>
       ) : (
         <ul className="accounts-list">
@@ -229,7 +258,9 @@ export function CalendarAccountsSettings({
               ?? (matchedMail ? accountLogos?.get(matchedMail.email) : undefined);
             const markName = matchedMail?.nickname?.trim() || matchedMail?.displayName || account.email;
             const shownCount = accountCalendars.filter((calendar) => calendar.selected).length;
+            const isMicrosoft = account.provider === "microsoft";
             const subtitle = [
+              isMicrosoft ? "Microsoft Calendar" : null,
               account.oauthClientName ? `Uses ${account.oauthClientName}` : null,
               account.status === "connected" && calendarsLoaded && !calendarsError && accountCalendars.length > 0
                 ? `${shownCount} of ${accountCalendars.length} ${accountCalendars.length === 1 ? "calendar" : "calendars"} shown`
@@ -239,13 +270,27 @@ export function CalendarAccountsSettings({
             const accountFailure = calendarFailures?.[account.email] ?? null;
             const availabilityOpen = availabilityAccounts.includes(account.email);
             const availabilityId = `${sectionId}-availability-${index}`;
-            const isPublicGmail = isPublicGmailAddress(account.email);
+            const isPublicGmail = !isMicrosoft && isPublicGmailAddress(account.email);
             const defaultUnavailableForGmail = isPublicGmail && (
               Boolean(account.oauthClientMissing) || (authStatus !== null && !hasDefaultClient)
             );
             const missingHintId = `${sectionId}-missing-${index}`;
             const actions: MoreAction[] = [];
-            if (oauthClients && !isPublicGmail) {
+            if (isMicrosoft) {
+              actions.push({
+                label: "Change Microsoft Entra Client…",
+                disabled: busyEmail !== null,
+                onSelect: () => {
+                  actionReturnTarget.current = {
+                    kind: "element",
+                    element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                  };
+                  setConfirmEmail(null);
+                  setChangingClientEmail((current) => current === account.email ? null : account.email);
+                },
+              });
+            }
+            if (!isMicrosoft && oauthClients && !isPublicGmail) {
               actions.push({
                 label: "Change Google Sign-in Setup…",
                 disabled: busyEmail !== null,
@@ -291,7 +336,7 @@ export function CalendarAccountsSettings({
                       ThreeStrands Calendar sign-in unavailable in this build
                     </span>
                   ) : account.oauthClientMissing ? (
-                    <span className="account-card-email account-card-email--attention">Google setup missing</span>
+                    <span className="account-card-email account-card-email--attention">{isMicrosoft ? "Microsoft Entra setup missing" : "Google setup missing"}</span>
                   ) : subtitle ? (
                     <span className="account-card-email">{subtitle}</span>
                   ) : null}
@@ -307,7 +352,15 @@ export function CalendarAccountsSettings({
                     disabled={busyEmail !== null || defaultUnavailableForGmail}
                     aria-describedby={defaultUnavailableForGmail ? missingHintId : undefined}
                     onClick={() => {
-                      if (isPublicGmail) {
+                      if (isMicrosoft) {
+                        if (account.oauthClientMissing) {
+                          actionReturnTarget.current = { kind: "reconnect", email: account.email };
+                          setConfirmEmail(null);
+                          setChangingClientEmail(account.email);
+                        } else {
+                          void runFor(`reconnect:${account.email}`, () => onReconnect(account.email));
+                        }
+                      } else if (isPublicGmail) {
                         void runFor(
                           `reconnect:${account.email}`,
                           () => onReconnect(account.email, account.oauthClientId ? { useDefaultClient: true } : undefined),
@@ -321,7 +374,7 @@ export function CalendarAccountsSettings({
                       }
                     }}
                   >
-                    {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Reconnect"}
+                    {busyEmail === `reconnect:${account.email}` ? (isMicrosoft ? "Waiting for Microsoft…" : "Waiting for Google…") : "Reconnect"}
                   </button>
                 ) : null}
                 <div className="account-card-heading-actions">
@@ -330,7 +383,7 @@ export function CalendarAccountsSettings({
               </div>
               {cardError ? <p className="form-error" role="alert">{cardError}</p> : null}
               {accountFailure ? <p className="form-error" role="alert">{accountFailure}</p> : null}
-              {!isPublicGmail && changingClientEmail === account.email && oauthClients ? (
+              {!isMicrosoft && !isPublicGmail && changingClientEmail === account.email && oauthClients ? (
                 <GoogleOAuthClientPicker
                   clients={oauthClients.clients}
                   authStatus={authStatus}
@@ -358,9 +411,29 @@ export function CalendarAccountsSettings({
                   }}
                 />
               ) : null}
+              {isMicrosoft && changingClientEmail === account.email ? (
+                <MicrosoftOAuthClientPicker
+                  initialClientId={account.oauthClientId}
+                  submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Microsoft…" : "Reconnect Calendar"}
+                  busy={busyEmail !== null}
+                  onCancel={() => {
+                    pendingRestoreFocus.current = actionReturnTarget.current;
+                    actionReturnTarget.current = null;
+                    setChangingClientEmail(null);
+                  }}
+                  onSubmit={async (oauthClientId) => {
+                    await runFor(`reconnect:${account.email}`, async () => {
+                      await onReconnect(account.email, oauthClientId ? { oauthClientId } : { useDefaultClient: true });
+                      actionReturnTarget.current = null;
+                      setChangingClientEmail(null);
+                    });
+                  }}
+                />
+              ) : null}
               {confirmEmail === account.email ? (
                 <AccountDisconnectConfirm
                   kind="calendar"
+                  provider={account.provider}
                   inSyncGroup={inSyncGroup}
                   email={account.email}
                   disabled={busyEmail !== null}

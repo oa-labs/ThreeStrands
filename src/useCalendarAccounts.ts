@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { removeSyncedCalendarAccount } from "./replicatedSync";
 import { mailClient } from "./data/client";
-import type { CalendarAccount, CalendarOption } from "./domain";
+import type { CalendarAccount, CalendarOption, CalendarProvider } from "./domain";
 import { errorMessage, logBackgroundFailure } from "./errors";
 
 /**
@@ -89,8 +89,10 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
     if (hasConnectedAccount && !calendarsLoaded) void refreshCalendars().catch(logBackgroundFailure("Calendar listing"));
   }, [hasConnectedAccount, calendarsLoaded, refreshCalendars]);
 
-  const add = useCallback(async (oauthClientId?: string) => {
-    await mailClient.addCalendarAccount(oauthClientId);
+  const add = useCallback(async (oauthClientId?: string, provider?: CalendarProvider) => {
+    await (provider !== undefined
+      ? mailClient.addCalendarAccount(oauthClientId, provider)
+      : mailClient.addCalendarAccount(oauthClientId));
     clearScheduleCache();
     await refreshAccounts();
     await refreshCalendars();

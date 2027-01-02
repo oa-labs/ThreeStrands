@@ -12,6 +12,7 @@ import type {
   FindAvailabilityRequest,
   GoogleOAuthClientSummary,
   Message,
+  MicrosoftOAuthClientSummary,
   ProposedTimeCheck,
   ScheduleEvent,
 } from "../domain";
@@ -27,6 +28,7 @@ type Sources = {
   setCalendarOptions(options: CalendarOption[]): void;
   scheduleEvents(): ScheduleEvent[];
   googleOAuthClients(): GoogleOAuthClientSummary[];
+  microsoftOAuthClients(): MicrosoftOAuthClientSummary[];
   connectedEvents(): ScheduleEvent[];
   findMessage(messageId: string): Message | undefined;
   listContactProfiles(): Promise<ContactProfile[]>;
@@ -69,7 +71,51 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
     async listCalendarAccounts() {
       return structuredClone(sources.calendarAccounts());
     },
-    async addCalendarAccount(oauthClientId) {
+    async addCalendarAccount(oauthClientId, provider = "google") {
+      if (provider === "microsoft") {
+        const googleEmails = new Set(
+          sources.calendarAccounts()
+            .filter((account) => (account.provider ?? "google") === "google")
+            .map((account) => account.email),
+        );
+        const microsoftMail = sources.accounts()
+          .find((account) => account.imapAuthMethod === "microsoft_oauth" && !googleEmails.has(account.email));
+        let email = microsoftMail?.email;
+        if (!email) {
+          email = "demo-outlook@outlook.com";
+          for (let n = 2; googleEmails.has(email); n += 1) {
+            email = `demo-outlook-${n}@outlook.com`;
+          }
+        }
+        const client = oauthClientId
+          ? sources.microsoftOAuthClients().find((item) => item.clientId === oauthClientId)
+          : undefined;
+        const account: CalendarAccount = {
+          email,
+          connectedAt: new Date().toISOString(),
+          status: "connected",
+          provider: "microsoft",
+          oauthClientId: oauthClientId ?? null,
+          oauthClientName: client?.displayName ?? null,
+          oauthClientMissing: false,
+        };
+        sources.setCalendarAccounts([
+          ...sources.calendarAccounts().filter((candidate) => candidate.email !== email),
+          account,
+        ]);
+        sources.setCalendarOptions([
+          ...sources.calendarOptions().filter((option) => option.accountId !== email),
+          {
+            id: `ms-cal-${email}`,
+            accountId: email,
+            name: "Calendar",
+            primary: true,
+            selected: true,
+            writable: true,
+          },
+        ]);
+        return structuredClone(account);
+      }
       const email = sources.accounts()[0]?.email ?? DEMO_ACCOUNT_ID;
       const client = oauthClientId
         ? sources.googleOAuthClients().find((item) => item.clientId === oauthClientId)
@@ -83,8 +129,12 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
         oauthClientName: client?.displayName ?? null,
         oauthClientMissing: false,
       };
-      sources.setCalendarAccounts([account]);
+      sources.setCalendarAccounts([
+        ...sources.calendarAccounts().filter((candidate) => candidate.email !== email),
+        account,
+      ]);
       sources.setCalendarOptions([
+        ...sources.calendarOptions().filter((option) => option.accountId !== email),
         {
           id: email,
           accountId: email,
@@ -107,7 +157,9 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
       } else if (options?.oauthClientId !== undefined) {
         account.oauthClientId = options.oauthClientId;
         account.oauthClientName =
-          sources.googleOAuthClients().find((item) => item.clientId === options.oauthClientId)?.displayName ?? null;
+          (account.provider === "microsoft"
+            ? sources.microsoftOAuthClients().find((item) => item.clientId === options.oauthClientId)?.displayName
+            : sources.googleOAuthClients().find((item) => item.clientId === options.oauthClientId)?.displayName) ?? null;
         account.oauthClientMissing = false;
       }
       return structuredClone(account);

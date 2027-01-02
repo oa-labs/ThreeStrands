@@ -868,3 +868,61 @@ describe("demoClient task attachment edge cases", () => {
     expect(await client.listTaskAttachments(first.id)).toHaveLength(1);
   });
 });
+
+describe("demo Microsoft calendars", () => {
+  it("adds a Microsoft calendar alongside a Google calendar", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+
+    const microsoft = await client.addCalendarAccount(undefined, "microsoft");
+    expect(microsoft.provider).toBe("microsoft");
+    expect(microsoft.email).toBe("demo-outlook@outlook.com");
+
+    const google = await client.addCalendarAccount();
+    expect(google.provider).toBe("google");
+
+    const accounts = await client.listCalendarAccounts();
+    expect(accounts.map((account) => account.email)).toEqual(
+      expect.arrayContaining([microsoft.email, google.email]),
+    );
+    const options = (await client.listCalendarOptions()).calendars;
+    expect(options).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: `ms-cal-${microsoft.email}`, accountId: microsoft.email, name: "Calendar",
+        primary: true, selected: true, writable: true,
+      }),
+      expect.objectContaining({ id: google.email, accountId: google.email, primary: true, selected: true }),
+    ]));
+  });
+
+  it("lists Microsoft calendar usage and protects an in-use Entra client from deletion", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const saved = await client.saveMicrosoftOAuthClient("ms-client-1", "common", "Contoso Entra");
+    expect(saved.calendarAccounts).toEqual([]);
+
+    const microsoft = await client.addCalendarAccount("ms-client-1", "microsoft");
+    expect(microsoft.oauthClientName).toBe("Contoso Entra");
+
+    const clients = await client.listMicrosoftOAuthClients();
+    expect(clients.find((client) => client.clientId === "ms-client-1")?.calendarAccounts)
+      .toEqual([microsoft.email]);
+    await expect(client.deleteMicrosoftOAuthClient("ms-client-1")).rejects.toThrow("still used by");
+
+    await client.removeCalendarAccount(microsoft.email);
+    await client.deleteMicrosoftOAuthClient("ms-client-1");
+    expect(await client.listMicrosoftOAuthClients()).toEqual([]);
+  });
+
+  it("reconnects a Microsoft calendar with the Entra client name, then back to the default", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    await client.saveMicrosoftOAuthClient("ms-client-1", "common", "Contoso Entra");
+    const microsoft = await client.addCalendarAccount(undefined, "microsoft");
+    expect(microsoft.oauthClientName).toBeNull();
+
+    const reconnected = await client.reconnectCalendarAccount(microsoft.email, { oauthClientId: "ms-client-1" });
+    expect(reconnected.oauthClientName).toBe("Contoso Entra");
+
+    const cleared = await client.reconnectCalendarAccount(microsoft.email, { useDefaultClient: true });
+    expect(cleared.oauthClientId).toBeNull();
+    expect(cleared.oauthClientName).toBeNull();
+  });
+});

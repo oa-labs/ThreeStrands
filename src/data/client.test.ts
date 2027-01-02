@@ -275,6 +275,14 @@ describe("native account requests", () => {
     });
   });
 
+  it("names the Microsoft calendar provider when adding a calendar account", async () => {
+    vi.mocked(invoke).mockClear();
+    await client.addCalendarAccount(undefined, "microsoft");
+    await client.addCalendarAccount("ms-cid", "microsoft");
+    expect(invoke).toHaveBeenCalledWith("add_calendar_account", { provider: "microsoft" });
+    expect(invoke).toHaveBeenCalledWith("add_calendar_account", { oauthClientId: "ms-cid", provider: "microsoft" });
+  });
+
   it("activates the saved IMAP account through its setup completion command", async () => {
     await client.finishImapAccountSetup("me@example.com");
     expect(invoke).toHaveBeenCalledWith("finish_imap_account_setup", { email: "me@example.com" });

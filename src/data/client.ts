@@ -238,10 +238,15 @@ export const tauriClient: MailClient = {
   setAccountColor: (email, color) => complete("set_account_color", { email, color }),
   reorderAccounts: (emails) => complete("reorder_accounts", { emails }),
   listCalendarAccounts: () => read("list_calendar_accounts"),
-  addCalendarAccount: (oauthClientId) =>
+  addCalendarAccount: (oauthClientId, provider) =>
     complete(
       "add_calendar_account",
-      oauthClientId !== undefined ? { oauthClientId } : undefined,
+      oauthClientId !== undefined || provider !== undefined
+        ? {
+            ...(oauthClientId !== undefined ? { oauthClientId } : {}),
+            ...(provider !== undefined ? { provider } : {}),
+          }
+        : undefined,
     ),
   reconnectCalendarAccount: (email, options) =>
     complete("reconnect_calendar_account", {

@@ -147,6 +147,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       setCalendarOptions: (next) => { calendarOptions = next; },
       scheduleEvents: () => scheduleEvents,
       googleOAuthClients: () => googleOAuthClients,
+      microsoftOAuthClients: () => microsoftOAuthClients,
       connectedEvents,
       findMessage,
       listContactProfiles,

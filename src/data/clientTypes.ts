@@ -31,6 +31,7 @@ import type {
   MeetingAvailabilityRequest,
   MeetingAvailabilityResult,
   CalendarAccount,
+  CalendarProvider,
   CalendarOption,
   CalendarOptionsListing,
   CalendarPreview,
@@ -509,7 +510,7 @@ export interface MailClient extends CorrespondenceClient {
   setAccountColor(email: string, color: string): Promise<void>;
   reorderAccounts(emails: string[]): Promise<void>;
   listCalendarAccounts(): Promise<CalendarAccount[]>;
-  addCalendarAccount(oauthClientId?: string): Promise<CalendarAccount>;
+  addCalendarAccount(oauthClientId?: string, provider?: CalendarProvider): Promise<CalendarAccount>;
   reconnectCalendarAccount(
     email: string,
     options?: { oauthClientId?: string; useDefaultClient?: boolean },

@@ -14,7 +14,8 @@ pub struct AuthStatus {
     pub bundled_calendar: bool,
     pub env_override: bool,
     /// A Microsoft Entra OAuth client (bundled/env or imported) is configured,
-    /// so an Outlook.com / Microsoft 365 IMAP account can sign in.
+    /// so an Outlook.com / Microsoft 365 mail or calendar account can sign
+    /// in (`has_microsoft_oauth()`).
     pub microsoft_oauth_configured: bool,
     /// The built-in default Microsoft Entra client is present (compile-time
     /// or `THREESTRANDS_MICROSOFT_CLIENT_ID` env).

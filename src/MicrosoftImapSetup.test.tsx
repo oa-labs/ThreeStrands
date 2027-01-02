@@ -11,6 +11,7 @@ const orgClient: MicrosoftOAuthClientSummary = {
   createdAt: "2026-10-08T12:00:00Z",
   orgId: null,
   mailAccounts: [],
+  calendarAccounts: [],
 };
 
 const microsoftAccount: Account = {
@@ -250,6 +251,18 @@ describe("MicrosoftImapSetup", () => {
     await clickConnect();
     expect(await screen.findByRole("heading", { name: "Map Your Mailboxes" })).toBeInTheDocument();
     expect(connect.mock.calls[0]![0].imapPinnedFingerprint).toBe("AA:BB");
+  });
+
+  it("labels calendar-only usage with (Calendar) in the picker", async () => {
+    mockEntraClients([{ ...orgClient, calendarAccounts: ["cal@outlook.com"] }], false);
+    render(<MicrosoftImapSetup onConnected={vi.fn()} />);
+    expect(await screen.findByText("Used by cal@outlook.com (Calendar)")).toBeInTheDocument();
+  });
+
+  it("labels combined mail and calendar usage with (Mail) and (Calendar)", async () => {
+    mockEntraClients([{ ...orgClient, mailAccounts: ["me@outlook.com"], calendarAccounts: ["cal@outlook.com"] }], false);
+    render(<MicrosoftImapSetup onConnected={vi.fn()} />);
+    expect(await screen.findByText("Used by me@outlook.com (Mail), cal@outlook.com (Calendar)")).toBeInTheDocument();
   });
 
   it("picker submits empty string for the built-in client and the client ID for a saved one", async () => {

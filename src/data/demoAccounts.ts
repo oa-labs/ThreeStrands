@@ -111,7 +111,7 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
           .filter((account) => account.provider === "gmail" && account.oauthClientId === client.clientId)
           .map((account) => account.email),
         calendarAccounts: sources.calendarAccounts()
-          .filter((account) => account.oauthClientId === client.clientId)
+          .filter((account) => (account.provider ?? "google") === "google" && account.oauthClientId === client.clientId)
           .map((account) => account.email),
       }));
     },
@@ -185,6 +185,9 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
         mailAccounts: sources.accounts()
           .filter((account) => account.provider === "imap" && account.oauthClientId === client.clientId)
           .map((account) => account.email),
+        calendarAccounts: sources.calendarAccounts()
+          .filter((account) => account.provider === "microsoft" && account.oauthClientId === client.clientId)
+          .map((account) => account.email),
       }));
     },
     async saveMicrosoftOAuthClient(clientId, tenantId, displayName) {
@@ -197,6 +200,7 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
         createdAt: new Date().toISOString(),
         orgId: null,
         mailAccounts: [],
+        calendarAccounts: [],
       };
       sources.setMicrosoftOAuthClients([...sources.microsoftOAuthClients().filter((item) => item.clientId !== client.clientId), client]);
       return structuredClone(client);
@@ -210,7 +214,12 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
       return structuredClone(target);
     },
     async deleteMicrosoftOAuthClient(clientId) {
-      const inUse = sources.accounts().filter((account) => account.oauthClientId === clientId).map((account) => account.email);
+      const inUse = [
+        ...sources.accounts().filter((account) => account.oauthClientId === clientId).map((account) => account.email),
+        ...sources.calendarAccounts()
+          .filter((account) => account.provider === "microsoft" && account.oauthClientId === clientId)
+          .map((account) => account.email),
+      ];
       if (inUse.length > 0) throw new Error(`This Microsoft Entra client is still used by ${inUse.join(", ")}.`);
       sources.setMicrosoftOAuthClients(sources.microsoftOAuthClients().filter((item) => item.clientId !== clientId));
     },
