@@ -72,6 +72,7 @@
               <li><a href="#device">Stored on Your Device</a></li>
               <li><a href="#connections">Services the App Contacts</a></li>
               <li><a href="#google">Google User Data</a></li>
+              <li><a href="#microsoft">Microsoft User Data</a></li>
               <li><a href="#ai">Optional AI Features</a></li>
               <li><a href="#sync">Export and Sync</a></li>
               <li><a href="#website">This Website</a></li>
@@ -146,8 +147,9 @@
               <dl class="legal-list">
                 <dt>Google</dt>
                 <dd>Gmail, to sync, search, and send your mail, and Google Calendar if you connect it. Searches that reach beyond your local cache send your query to Gmail.</dd>
+                <dt>Microsoft</dt><dd>Outlook.com and Microsoft 365 mail (over IMAP/SMTP with Microsoft OAuth2) and Microsoft Graph Calendar if you connect them, using ThreeStrands’ built-in Microsoft Entra client or an organization Entra registration you supply.</dd>
                 <dt>Your IMAP/SMTP server</dt>
-                <dd>IMAP reads and synchronizes your mail and folders; SMTP submits outgoing messages. Provider searches beyond the local cache send your query to the mail server where supported. Connections use TLS and the credentials you supply. With Proton Mail Bridge, the app connects to the Bridge running on your computer, which communicates with Proton Mail. Google Calendar is a separate, optional connection; IMAP does not grant calendar or address-book access.</dd>
+                <dd>IMAP reads and synchronizes your mail and folders; SMTP submits outgoing messages. Provider searches beyond the local cache send your query to the mail server where supported. Connections use TLS and the credentials you supply. With Proton Mail Bridge, the app connects to the Bridge running on your computer, which communicates with Proton Mail. Calendar (Google Calendar or Microsoft Calendar) is a separate, optional connection; IMAP does not grant calendar or address-book access.</dd>
                 <dt>Your AI provider</dt>
                 <dd>Only if you configure one. See <a href="#ai">Optional AI Features</a>.</dd>
                 <dt>Your DNS resolver</dt>
@@ -193,6 +195,22 @@
                 ThreeStrands' use and transfer of information received from Google APIs adheres to the
                 <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Google API Services User Data Policy</a>,
                 including the Limited Use requirements.
+              </p>
+            </section>
+
+            <section id="microsoft" aria-labelledby="microsoft-title">
+              <h2 id="microsoft-title">Microsoft User Data</h2>
+              <p>Microsoft sign-in uses public PKCE sign-in (no client secret) with separate Mail and Calendar grants, using ThreeStrands’ built-in Microsoft Entra client or an organization Entra registration you supply.</p>
+              <p>Each Microsoft connection asks for the permissions that apply to it.</p>
+              <ul>
+                <li><strong>Outlook.com / Microsoft 365 Mail</strong> (<code>IMAP.AccessAsUser.All</code>, <code>SMTP.Send</code>) — read, sync, and send mail over IMAP and SMTP.</li>
+                <li><strong>Microsoft Calendar</strong> (<code>Calendars.ReadWrite</code>) — an optional, separate Microsoft Graph grant to show your calendars and free time, create, edit, or delete events you manage, and reply to invitations. When you create an event with invitees, Microsoft sends them the invitation.</li>
+                <li><strong>Basic profile</strong> (<code>openid</code>, <code>email</code>, <code>profile</code>, <code>offline_access</code>) — your email address and refresh token, kept in your operating system's credential store.</li>
+              </ul>
+              <p>
+                Microsoft user data is used only to provide the features you see in the app. It stays on your
+                computer, never passes through OpenArc, and is never sold or used for advertising. It reaches a
+                third party only when you direct it there — for example, by using an AI feature with a provider you configured.
               </p>
             </section>
 
@@ -265,7 +283,7 @@
               <p>You are in control of all of it:</p>
               <ul>
                 <li><strong>Remove an account</strong> in Settings to delete its cached mail, drafts, queued mail, tasks, and credentials from your computer, including from the app's backups. ThreeStrands revokes Google access when you remove the connection everywhere and it can still access the grant. It may keep the grant active for a linked Gmail or Calendar connection, or when you keep the account on other computers.</li>
-                <li><strong>Revoke access</strong> at any time from your <a href="https://myaccount.google.com/permissions" rel="noopener">Google Account permissions</a>. An organization-managed app may appear under the name your administrator chose.</li>
+                <li><strong>Revoke access</strong> at any time from your <a href="https://myaccount.google.com/permissions" rel="noopener">Google Account permissions</a>. An organization-managed app may appear under the name your administrator chose. Disconnecting a Microsoft account removes local tokens without revoking the grant at Microsoft; revoke it in <a href="https://account.live.com/consent/Manage" rel="noopener">Microsoft account app permissions</a> (personal Outlook.com) or <a href="https://myapplications.microsoft.com/" rel="noopener">Microsoft My Apps</a> (Microsoft 365 work/school).</li>
                 <li><strong>Remove everything</strong> by following <a href="docs/privacy.html#remove-everything">Remove Everything From This Computer</a>. Uninstalling alone leaves your data in place: remove your accounts, uninstall, then delete the app's data and log folders (including any local macOS <code>recordings/</code> folder) and the entries in your operating system's credential store whose names contain <code>app.threestrands</code>. On Windows, the uninstaller can delete the folders for you. On Android, uninstalling the companion app removes its local database and Android Keystore credentials. This also removes saved contacts, notes, settings, and logs, which outlive a removed account.</li>
                 <li><strong>Remove synced data</strong> by leaving the sync group and deleting the files in your chosen storage location.</li>
               </ul>

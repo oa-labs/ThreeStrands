@@ -76,7 +76,7 @@ function InvitationActions({ event, calendarConnected, onAddToCalendar }: {
     return () => { active = false; };
   }, [calendarConnected, uid]);
 
-  if (!calendarConnected) return <span>Connect a Google Calendar account in Settings to answer or add this invitation.</span>;
+  if (!calendarConnected) return <span>Connect a calendar account in Settings to answer or add this invitation.</span>;
   if (lookup.kind === "checking") return <span role="status">Checking your calendar…</span>;
   if (lookup.kind === "found") {
     return responseLabel(lookup.event)

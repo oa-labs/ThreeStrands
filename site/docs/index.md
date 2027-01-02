@@ -2,7 +2,7 @@
 title: ThreeStrands Docs
 nav: Overview
 summary: Guides for setup, daily work, privacy, data transfer, and troubleshooting in ThreeStrands.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ThreeStrands keeps mail, follow-ups, notes, and your schedule together on the desktop. The [Android companion app](android.html) takes Notes and Tasks with you. ThreeStrands runs on your devices and requires no ThreeStrands account or server.
@@ -12,7 +12,7 @@ ThreeStrands keeps mail, follow-ups, notes, and your schedule together on the de
 ## What Are You Trying to Do? {#what-are-you-trying-to-do}
 
 - [Connect Gmail or IMAP](getting-started.html#connect-gmail), [set up Google Workspace for your team](google-workspace.html), or [connect Proton Mail Bridge](proton-bridge.html).
-- [Connect Google Calendar](calendar.html#connect-google-calendar).
+- [Connect Google or Microsoft Calendar](calendar.html#connect-google-calendar).
 - [Learn the basics in ten minutes](first-steps.html).
 - [Automate repetitive triage with Inbox Assistants](inbox-assistants.html).
 - [Record and transcribe meetings on macOS](meeting-recording.html).
@@ -32,8 +32,8 @@ Use the grouped navigation to browse daily work, setup and data, or reference pa
 
 ## Compatibility at a Glance {#compatibility-at-a-glance}
 
-- **Mail** supports Workspace Gmail with your organization's OAuth app, personal Gmail with an app password, and IMAP/SMTP providers like Fastmail, iCloud, and Proton Mail through Bridge. Most Outlook.com and Microsoft 365 accounts block basic password IMAP/SMTP and are unsupported.
-- **Calendar and contacts.** Google Calendar connects separately. Contacts supports CSV/vCard transfer and read-only **Mac Contacts**, without ongoing Google Contacts or CardDAV sync.
+- **Mail** supports Workspace Gmail with your organization's OAuth app, personal Gmail with an app password, and IMAP/SMTP providers like Fastmail, iCloud, and Proton Mail through Bridge. Outlook.com and Microsoft 365 connect via IMAP/SMTP with Microsoft OAuth2.
+- **Calendar and contacts.** Google Calendar and Microsoft Calendar connect separately. Contacts supports CSV/vCard transfer and read-only **Mac Contacts**, without ongoing Google Contacts or CardDAV sync.
 - **Platforms.** macOS is regularly tested. Experimental Windows and Linux builds are on GitHub Releases. Android (ARM64, Android 9+) is currently built from source.
 
 See [Compatibility and Limitations](compatibility.html) for details.

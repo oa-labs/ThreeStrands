@@ -2,7 +2,7 @@
 title: Settings Transfer and Sync
 nav: Settings Transfer
 summary: Move selected settings safely, compare transfer with sync, and replace a computer.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Export and Import Settings {#export-and-import-settings}
@@ -44,7 +44,7 @@ Sign-in tokens, imported Google OAuth client secrets, passwords, and API keys st
 | --- | --- | --- | --- | --- |
 | Mail and mailbox changes | Yes | No | No | Local cache |
 | Drafts and attached files | Provider Drafts, when mapped | No | No | Local fallback if no Drafts mailbox |
-| Calendar events | Google Calendar | No | No | Cached view |
+| Calendar events | Google Calendar or Microsoft Calendar | No | No | Cached view |
 | Tasks, goals, and board card order | No | Yes | No | Until sync is enabled |
 | Notes, attachments, and Exclude from AI | No | Yes (notes & tasks on Android via S3) | No | Until sync is enabled |
 | Saved contacts (with phone) and groups | No ongoing address-book sync | Yes | Yes | Until transferred or synced |

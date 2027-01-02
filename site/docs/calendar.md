@@ -1,8 +1,8 @@
 ---
 title: Calendar
 nav: Calendar
-summary: Connect Google Calendar to see your day beside your mail, plan the week, create events, take meeting notes, answer invitations, and share free times.
-reviewed: 0.220.5
+summary: Connect Google Calendar or Microsoft Calendar (Outlook.com / Microsoft 365) to see your day beside your mail, plan the week, create events, take meeting notes, answer invitations, and share free times.
+reviewed: next
 ---
 
 ## Connect Google Calendar {#connect-google-calendar}
@@ -30,7 +30,20 @@ Official GitHub Releases include ThreeStrands’ default client. Only self-built
 
 For an existing Google Workspace calendar, open **More actions (`⋯`) → Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account. **ThreeStrands (default)** is pre-selected when available.
 
-Google Calendar is the only calendar provider today. CalDAV is not yet supported.
+## Connect Microsoft Calendar {#connect-microsoft-calendar}
+
+Microsoft Calendar connects Outlook.com and Microsoft 365 calendars via Microsoft Graph, separately from mail. It has its own OAuth grant and credential, so connecting mail does not automatically connect your calendar, and vice versa.
+
+1. Open **Settings → Calendar Accounts**.
+2. Click **Connect Microsoft Calendar**.
+3. Choose **Built-in Microsoft Sign-In** (when available in your build) or **Add Microsoft Entra Client…** / select a saved organization Entra client.
+4. Click **Connect Microsoft Calendar** and allow access in the browser.
+
+Saved Microsoft Entra clients are shared between **Settings → Mail Accounts** and **Settings → Calendar Accounts**, so a client you add for mail can be reused for calendar and vice versa. For an existing Microsoft calendar, open **More actions (`⋯`) → Change Microsoft Entra Client…** in **Settings → Calendar Accounts** to switch its Entra client.
+
+Version 1 limitations for Microsoft calendars: **Include coworkers** / guest availability checks are not yet available for Microsoft calendars (guests show **Availability unknown**), and deleting a repeating Microsoft event supports **This Event** and **All Events** (not **This and Following Events** yet).
+
+CalDAV is not yet supported.
 
 ## Schedule {#schedule}
 
@@ -149,7 +162,7 @@ Press <kbd>2</kbd> for the Calendar view. Choose **Day**, **3-Day**, **Workweek*
 
 The side panel beside the week resizes from its left edge. Drag it past that edge or press <kbd>\\</kbd> to hide it, and press <kbd>\\</kbd> again to bring it back.
 
-<ts-shot scene="calendar-week" alt="A workweek calendar view across several Google calendars."></ts-shot>
+<ts-shot scene="calendar-week" alt="A workweek calendar view across several calendars."></ts-shot>
 
 ## Create and Edit Events {#create-and-edit-events}
 
@@ -277,7 +290,7 @@ When you read an invitation email, its card in the side panel offers:
 - **Accept**, **Maybe**, and **Decline**, with your current answer selected.
 - **Suggest a different time**, which prepares a reply with other times for you to review.
 
-Unanswered invitations say **Not responded.** The card links the meeting and expands to show the event details. If Google Calendar doesn't return a matching invitation — for example, one it hides until you respond — click **Check Again**.
+Unanswered invitations say **Not responded.** The card links the meeting and expands to show the event details. If your calendar doesn't return a matching invitation — for example, one it hides until you respond — click **Check Again**.
 
 When an invitation looks like an event you already added, the **That day** section beside it marks the event **Same meeting?**.
 

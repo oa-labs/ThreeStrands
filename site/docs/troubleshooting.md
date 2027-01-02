@@ -2,7 +2,7 @@
 title: Troubleshooting
 nav: Troubleshooting
 summary: Check mail, sending, drafts, calendar, and sync problems before removing data.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Mail Stopped Arriving {#mail-stopped-arriving}
@@ -24,7 +24,7 @@ The last successful sync should update after connecting. If mail is also missing
 - **Google says the app is internal, access is blocked, or you chose the wrong account.** Sign in with the Workspace address the app was set up for. For an existing connection, use the same mailbox or calendar account. If that account is blocked, ask your administrator to check the project’s **Internal** audience and Workspace app access controls. If Google shows an “App is not verified” warning, confirm the project was not created as **External**. [Google Workspace setup](google-workspace.html#create-an-internal-oauth-app).
 - **Browser sign-in hangs on “Waiting for Google…”.** Make sure you complete consent in the browser tab and didn’t pick the wrong Google account in a multi-account browser session. Check that VPNs or firewalls allow the local loopback callback (`http://127.0.0.1`).
 - **Personal Gmail asks for an OAuth client.** Click **Use Personal Gmail** (or go back to **Add Account** and choose **Personal Gmail**). Google requires 2-Step Verification and may restrict app passwords for your account. If the mailbox is already connected through Gmail OAuth, [review the switch to IMAP](mail-accounts.html#switch-gmail-to-imap) before proceeding.
-- **Calendar asks for a client or needs to reconnect.** Open **Settings → Calendar Accounts**. Select the built-in client when available, or use a client supplied by your organization that has the Google Calendar API enabled. [Calendar connection options](calendar.html#connect-google-calendar).
+- **Calendar asks for a client or needs to reconnect.** Open **Settings → Calendar Accounts**. For Google Calendar, select the built-in Google sign-in when available, or use a Workspace OAuth client supplied by your organization that has the Google Calendar API enabled. For Microsoft Calendar, use the built-in Microsoft sign-in when available, or an organization Entra client with `Calendars.ReadWrite`. [Calendar connection options](calendar.html#connect-google-calendar).
 
 ## A Message Is Missing {#a-message-is-missing}
 

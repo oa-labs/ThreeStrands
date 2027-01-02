@@ -2,7 +2,7 @@
 title: Get Help
 nav: Get Help
 summary: Find the right guide and report a problem without exposing private mail or credentials.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Find an Answer {#find-an-answer}
@@ -16,7 +16,7 @@ reviewed: 0.220.5
 [Open an issue on GitHub](https://github.com/oa-labs/ThreeStrands/issues/new). GitHub requires an account to submit an issue. Include:
 
 - The app version (shown under **Settings → Diagnostics → About & Support**) and operating system (for example macOS on Apple Silicon or Intel, Windows/Linux x86-64, or Android 9+ ARM64).
-- The affected feature and provider type, such as Gmail, IMAP, or Google Calendar.
+- The affected feature and provider type, such as Gmail, Outlook.com / Microsoft 365, IMAP, Google Calendar, or Microsoft Calendar.
 - What you expected, what happened, and the shortest steps that reproduce it.
 - Whether the provider's own app shows the same problem.
 - A redacted error from **Settings → Diagnostics**, if relevant. For AI failures or hidden suggestions, follow [AI diagnostics](troubleshooting.html#ai-diagnostics) and include the rejection reason, provider, model, and request reference from the affected computer.

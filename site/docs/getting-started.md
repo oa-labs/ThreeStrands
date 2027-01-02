@@ -1,8 +1,8 @@
 ---
 title: Getting Started
 nav: Getting Started
-summary: Install ThreeStrands and connect Google Workspace Gmail, personal Gmail with an app password, IMAP, or Google Calendar.
-reviewed: 0.220.5
+summary: Install ThreeStrands and connect Google Workspace Gmail, personal Gmail with an app password, Outlook.com / Microsoft 365, IMAP, or Google or Microsoft Calendar.
+reviewed: next
 ---
 
 ## Install the App {#install-the-app}
@@ -22,7 +22,7 @@ ThreeStrands stores your mail cache in a local database on your computer. Sign-i
 
 ## Connect Gmail {#connect-gmail}
 
-Choose **Work Gmail**, **Personal Gmail**, or **IMAP Account** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**.
+Choose **Work Gmail**, **Personal Gmail**, **Outlook.com / Microsoft 365**, or **IMAP Account** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**.
 
 The welcome screen also offers **Google Calendar**, **Import Settings**, **Sync from Another Device**, and **Try Sample Inbox**. Use the sample inbox to explore before connecting real mail.
 
@@ -65,15 +65,22 @@ Common providers:
 - **Fastmail** — requires an app password (`imap.fastmail.com:993` Implicit TLS / `smtp.fastmail.com:465` Implicit TLS).
 - **iCloud Mail** — requires an Apple Account app-specific password from `account.apple.com` (`imap.mail.me.com:993` Implicit TLS / `smtp.mail.me.com:587` STARTTLS).
 - **Yahoo Mail** — requires a Yahoo app password where your account allows generating one.
-- **Outlook.com, Hotmail, and Microsoft 365** — Microsoft blocks basic password IMAP/SMTP sign-in on most accounts, so these are not supported yet.
+### Outlook.com and Microsoft 365 {#outlook-and-microsoft-365}
+
+Outlook.com and Microsoft 365 mail connects over IMAP/SMTP with Microsoft OAuth2, because Microsoft blocks basic password IMAP sign-in on most accounts.
+
+1. Choose **Outlook.com / Microsoft 365** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**.
+2. Pick **Built-in Microsoft Sign-In** when available in your build, or add an organization Microsoft Entra client (an app registration) and select it.
+3. Sign in in the browser and allow access. ThreeStrands never sees your password.
+4. Confirm the mailbox mapping when prompted.
 
 ### Proton Mail Bridge {#proton-mail-bridge}
 
 Proton Mail needs the local Bridge application and its own credentials. Follow [Connect Proton Mail Bridge](proton-bridge.html) for server settings, certificate checks, and recovery.
 
-## Connect Google Calendar {#connect-google-calendar}
+## Connect a Calendar {#connect-google-calendar}
 
-Open **Settings → Calendar Accounts → Connect Calendar**, or choose **Google Calendar** from the welcome screen. [Google Calendar has its own sign-in](calendar.html#connect-google-calendar), including built-in sign-in for personal `@gmail.com` accounts without an app password or Google Cloud setup.
+Choose **Connect Calendar** for [Google Calendar](calendar.html#connect-google-calendar) (also offered on the welcome screen), or **Connect Microsoft Calendar** for [Microsoft Calendar (Outlook.com / Microsoft 365)](calendar.html#connect-microsoft-calendar) in **Settings → Calendar Accounts**. [Google Calendar has its own sign-in](calendar.html#connect-google-calendar), including built-in sign-in for personal `@gmail.com` accounts without an app password or Google Cloud setup. Microsoft Calendar connects separately via Microsoft Graph.
 
 > **Tip** With a calendar-only setup, ThreeStrands opens in **Today**, and you can add tasks and goals under your calendar account. Connect mail later in **Settings → Mail Accounts**.
 

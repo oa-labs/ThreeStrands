@@ -2463,7 +2463,7 @@ async fn calendar_tools_give_a_clear_error_without_an_account() {
     .await;
     assert_eq!(listed.is_error, Some(true));
     assert!(
-        text_of(&listed).contains("Connect a Google Calendar account"),
+        text_of(&listed).contains("Connect a calendar account"),
         "{}",
         text_of(&listed)
     );
@@ -2479,7 +2479,7 @@ async fn calendar_tools_give_a_clear_error_without_an_account() {
     .await;
     assert_eq!(created.is_error, Some(true));
     assert!(
-        text_of(&created).contains("Connect a Google Calendar account"),
+        text_of(&created).contains("Connect a calendar account"),
         "{}",
         text_of(&created)
     );

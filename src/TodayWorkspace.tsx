@@ -394,7 +394,7 @@ function TodayLayout({
           </div>
         </>
           : <ContextSection id="calendar-agenda" title="Today's agenda" rows={[]}
-            footer={<p className="context-status">Connect a calendar in Settings to see today's agenda here.{onOpenCalendarSettings ? <> <button type="button" className="btn-link" onClick={onOpenCalendarSettings}>Connect Google Calendar</button></> : null}</p>} />}
+            footer={<p className="context-status">Connect a calendar in Settings to see today's agenda here.{onOpenCalendarSettings ? <> <button type="button" className="btn-link" onClick={onOpenCalendarSettings}>Connect Calendar</button></> : null}</p>} />}
         </div>
         <div ref={notePanel} role="region" aria-label="Daily Note" data-mailbox-tab-shortcut className="today-panel-content" hidden={panel !== "note"} tabIndex={-1}>
           {noteVisited ? <TodayDailyNote key={dateInputValue(shownDay)} ref={dailyNote} date={dateInputValue(shownDay)} active={panel === "note"} statusSlot={noteStatusSlot}

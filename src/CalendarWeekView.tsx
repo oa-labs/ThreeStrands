@@ -347,7 +347,7 @@ export function CalendarWeekView({
   const bookTask = async (task: ThreadTask, day: Date, startMinutes: number) => {
     const calendar = defaultEventCalendar(writableCalendars(accounts, calendars), task.accountId);
     if (!calendar) {
-      onNotice?.({ message: "Connect a Google Calendar account with event access to book time for tasks" });
+      onNotice?.({ message: "Connect a calendar account with event access to book time for tasks" });
       return;
     }
     try {
@@ -549,7 +549,7 @@ export function CalendarWeekView({
         {!loading && !error && accounts.length === 0 ? (
           <div className="notice" role="status">
             <span>No calendar accounts connected.</span>
-            <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>Connect Google Calendar</button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>Connect Calendar</button>
           </div>
         ) : null}
         {error ? (

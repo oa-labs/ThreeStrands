@@ -220,10 +220,10 @@ describe("invitation card responses", () => {
     expect(await screen.findByRole("button", { name: "Going" })).toBeEnabled();
   });
 
-  it("can check again when Google Calendar returns no invitation", async () => {
+  it("can check again when your calendar returns no invitation", async () => {
     vi.mocked(mailClient.findCalendarInvitation).mockResolvedValueOnce(null);
     render(<InvitationCard {...props()} />);
-    expect(await screen.findByText("Google Calendar didn’t return a matching invitation.")).toBeInTheDocument();
+    expect(await screen.findByText("Your calendar didn’t return a matching invitation.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Going" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check Again" }));
@@ -265,7 +265,7 @@ describe("invitation card responses", () => {
     const { rerender } = render(<InvitationCard {...props()} />);
     await waitFor(() => expect(mailClient.findCalendarInvitation).toHaveBeenCalled());
     rerender(<InvitationCard {...props()} message={{ ...message, id: "another-invitation" }} />);
-    await screen.findByText("Google Calendar didn’t return a matching invitation.");
+    await screen.findByText("Your calendar didn’t return a matching invitation.");
     await act(async () => resolve(event));
     expect(screen.queryByRole("button", { name: "Going" })).not.toBeInTheDocument();
   });

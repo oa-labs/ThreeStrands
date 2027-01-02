@@ -2,7 +2,7 @@
 title: Plan Your Day with Today
 nav: Today
 summary: Plan from an inbox of tasks, emails, contacts, commitments, and meetings beside the day's agenda or daily note, and prepare for meetings alongside their notes.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Open Today {#open-today}
@@ -41,7 +41,7 @@ Browse other days with **Previous Day** and **Next Day** beside the date, or pre
 
 - Today keeps the day you picked until midnight, and the date controls stay in the same place on every day.
 - **Open Calendar** opens the full calendar at that date.
-The agenda needs a [Google Calendar connection](calendar.html#connect-google-calendar).
+The agenda needs a [calendar connection](calendar.html#connect-google-calendar) (Google Calendar or Microsoft Calendar).
 
 - The agenda shows the day as a time grid with a **Now** line. It opens on your working hours (the **Default** profile in **Settings → Availability → Profiles**), starting a little before now once the working day has begun, and shades the time outside them. Without working hours, it opens on now. When meetings are scrolled out of view above or below, a small button takes you to them.
 - Finished and declined meetings are dimmed. A short meeting shows its start time after its title. A meeting that starts well after another has begun sits on top of it, so both keep readable titles.

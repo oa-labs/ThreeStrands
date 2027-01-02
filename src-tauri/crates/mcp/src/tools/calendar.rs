@@ -71,7 +71,7 @@ fn define_find_availability() -> Tool {
     Tool::new(
         "find_availability",
         format!(
-            "Find free times for the user and the given attendees in a range. Without working windows the usual weekday hours apply (Monday to Friday, 09:00 to 17:00). Reaches Google Calendar, so it needs a connected calendar account and the network. Unchecked calendars are reported, not hidden. {UNTRUSTED_GUARD}"
+            "Find free times for the user and the given attendees in a range. Without working windows the usual weekday hours apply (Monday to Friday, 09:00 to 17:00). Reaches your connected calendar provider, so it needs a connected calendar account and the network. Unchecked calendars are reported, not hidden. {UNTRUSTED_GUARD}"
         ),
         std::sync::Arc::new(input_schema::<FindAvailabilityIn>()),
     )
@@ -640,7 +640,7 @@ async fn calendar_account(
         None => match connected.len() {
             1 => Ok(connected.into_iter().next().unwrap_or_default()),
             0 => Err(fail(
-                "Connect a Google Calendar account in Settings first.",
+                "Connect a calendar account in Settings first.",
                 McpActivityOutcome::Refused,
                 None,
                 None,
@@ -674,7 +674,7 @@ async fn first_usable_account(context: &ToolContext) -> Result<String, ToolRetur
         .map(|account| account.email)
         .ok_or_else(|| {
             fail(
-                "Connect a Google Calendar account in Settings first.",
+                "Connect a calendar account in Settings first.",
                 McpActivityOutcome::Refused,
                 None,
                 None,

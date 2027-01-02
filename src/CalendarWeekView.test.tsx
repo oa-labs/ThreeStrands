@@ -1427,7 +1427,7 @@ describe("CalendarWeekView", () => {
       const row = (await within(openTasks()).findByRole("button", { name: /^Write proposal/ })).closest<HTMLElement>(".context-row")!;
       dragTask(row, column, 9 * 64);
       fireEvent.pointerUp(document.body, { pointerId: 7, clientX: 50, clientY: 9 * 64 });
-      await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Connect a Google Calendar account with event access to book time for tasks" }));
+      await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Connect a calendar account with event access to book time for tasks" }));
       expect(create).not.toHaveBeenCalled();
     });
 

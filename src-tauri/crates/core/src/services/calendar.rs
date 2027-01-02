@@ -863,7 +863,7 @@ pub async fn fetch_and_cache_schedule(
 ) -> AppResult<ScheduleResult> {
     let accounts = connected_accounts_task(auth_config, &database).await?;
     if accounts.is_empty() {
-        return Err("Connect a Google Calendar account in Settings first.".into());
+        return Err("Connect a calendar account in Settings first.".into());
     }
     let mut merged = Vec::new();
     let mut errors = Vec::new();

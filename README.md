@@ -28,9 +28,9 @@ your messages and search index stay on your computer.
   mail into their own tabs, schedule messages with **Send Later**, and search
   all your mail locally, even offline. Actions you take offline sync when you
   reconnect.
-- **Schedule (Calendar).** See your day or week from Google Calendar next to
+- **Schedule (Calendar).** See your day or week from Google Calendar or Microsoft Calendar next to
   your mail, answer invitations, and use Find Times to put open slots based on
-  your working hours into a reply. You can even start with only Google Calendar
+  your working hours into a reply. You can even start with only a calendar
   and add mail later.
 - **Notes.** Take Markdown notes linked to conversations, meetings, tasks, and
   contacts, with a Daily Note right beside your schedule in **Today**.
@@ -74,6 +74,10 @@ for current behavior and setup instructions.
   or your organization's Microsoft Entra app registration (with optional custom
   server settings). Exchange On-Premises servers without OAuth/IMAP are not
   covered by this flow.
+- **Microsoft Graph Calendar:** connects separately from mail under its own
+  OAuth grant (`Calendars.ReadWrite`), reusing ThreeStrands' built-in
+  Microsoft sign-in or a saved organization Entra client for Outlook.com /
+  Microsoft 365 calendars.
 
 ## Install
 

@@ -1054,6 +1054,18 @@ describe("Microsoft calendar accounts", () => {
     expect(onReconnect).not.toHaveBeenCalledWith(account.email, { useDefaultClient: true });
   });
 
+  it("shows the calendar setup notice when neither Google nor Microsoft is configured and no clients are imported", () => {
+    renderSettings({
+      accounts: [],
+      authStatus: {
+        configured: true, connected: false, gmailConfigured: false,
+        calendarConfigured: false, bundledCalendar: false, envOverride: false,
+        microsoftOAuthConfigured: false,
+      },
+    });
+    expect(screen.getByText("Calendar setup is needed")).toBeInTheDocument();
+  });
+
   it("hides the Google setup notice when Microsoft sign-in is configured", () => {
     renderSettings({
       accounts: [],
@@ -1064,7 +1076,7 @@ describe("Microsoft calendar accounts", () => {
       },
     });
     expect(screen.getByRole("heading", { name: "Connected Calendars" })).toBeInTheDocument();
-    expect(screen.queryByText("Google Calendar setup is needed")).not.toBeInTheDocument();
+    expect(screen.queryByText("Calendar setup is needed")).not.toBeInTheDocument();
     expect(screen.getByText(/Connect Google Calendar or Microsoft Calendar/)).toBeInTheDocument();
   });
 });

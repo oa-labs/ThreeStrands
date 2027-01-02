@@ -77,7 +77,7 @@ export function withinWorkingHours(start: Date, workingHours: WorkingHours | nul
 export async function bookBlock(target: BlockTarget, start: Date, context: BookingContext): Promise<{ event: ScheduleEvent; when: string; undo(): Promise<void> } | null> {
   const calendar = defaultEventCalendar(writableCalendars(context.accounts, context.calendars), target.accountId);
   if (!calendar) {
-    context.onNotice({ message: "Connect a Google Calendar account with event access to book time" });
+    context.onNotice({ message: "Connect a calendar account with event access to book time" });
     return null;
   }
   try {

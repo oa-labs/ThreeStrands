@@ -86,7 +86,8 @@ test.describe("feature claims", () => {
     await expect(page.locator(".hero .fine-print")).toContainText("Gmail + IMAP · macOS · Windows + Linux experimental builds");
     const tour = page.locator("#features");
     await expect(tour).toContainText("Proton Mail through Proton Mail Bridge");
-    await expect(tour).toContainText("Google Calendar connects separately");
+    await expect(tour).toContainText("Outlook.com and Microsoft 365 connect via IMAP/SMTP with Microsoft OAuth2");
+    await expect(tour).toContainText("Google Calendar and Microsoft Calendar connect separately");
     await expect(tour).toContainText("with any supported mail account or on its own");
     await expect(tour).toContainText("CalDAV and CardDAV connections are not yet available");
     await expect(tour.locator('[data-step="inbox"]')).toContainText("Gmail and IMAP accounts");
@@ -597,6 +598,11 @@ test.describe("legal pages", () => {
       await expect(body.locator("code", { hasText: scope })).toHaveCount(1);
     }
     await expect(body).not.toContainText("gmail.labels");
+    const microsoft = body.locator("#microsoft");
+    await expect(microsoft).toContainText("Microsoft User Data");
+    for (const scope of ["IMAP.AccessAsUser.All", "SMTP.Send", "Calendars.ReadWrite"]) {
+      await expect(microsoft.locator("code", { hasText: scope })).toHaveCount(1);
+    }
   });
 
   test("the terms license the app under Perimeter, reserve ownership, and retain liability protections", async ({ page }) => {

@@ -191,7 +191,7 @@ export function CreateCalendarEventDialog({
                 </label>
                 {writable.some((calendar) => `${calendar.accountId}\n${calendar.id}` === selectedCalendarKey && !calendar.selected)
                   ? <p className="modal-form-context">This calendar will be shown in your schedule.</p> : null}
-                {writable.length === 0 ? <p className="form-error">Connect or reconnect a Google Calendar account with event access to create meetings.</p> : null}
+                {writable.length === 0 ? <p className="form-error">Connect or reconnect a calendar account with event access to create meetings.</p> : null}
               </div>
             </EventFieldRow>
             <EventFieldRow icon={TextAlignStart}>

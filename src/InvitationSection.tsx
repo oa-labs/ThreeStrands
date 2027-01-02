@@ -51,7 +51,7 @@ export function InvitationResponse({ invitation, ...props }: InvitationActions &
     if (lookup.kind === "checking") return <p className="context-status" role="status">Checking your calendar…</p>;
     if (lookup.kind === "error") return <><p className="context-status" role="alert">{lookup.message}</p><button type="button" className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}>Try Again</button></>;
     if (lookup.kind === "missing") return <>
-      <p className="context-status">Google Calendar didn’t return a matching invitation.</p>
+      <p className="context-status">Your calendar didn’t return a matching invitation.</p>
       <button type="button" className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}>Check Again</button>
     </>;
     return <>

@@ -2,7 +2,7 @@
 title: Compatibility and Limitations
 nav: Compatibility
 summary: Check mail, calendar, platform, recording, Android, offline, and delivery support before setting up.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Platforms {#platforms}
@@ -22,9 +22,9 @@ reviewed: 0.220.5
 
 | Feature | Available connection | Limitations |
 | --- | --- | --- |
-| Mail | [Google Workspace Gmail](getting-started.html#google-workspace-gmail) with an organization-managed Internal OAuth app, [personal Gmail with a Google app password](getting-started.html#gmail-with-an-app-password), and IMAP/SMTP with a password or app password (such as Fastmail and iCloud) | App passwords depend on Google account eligibility. [Switching Gmail to IMAP](mail-accounts.html#switch-gmail-to-imap) is per device. **Outlook.com, Hotmail, and Microsoft 365 / Exchange** are not yet supported because Microsoft blocks basic password IMAP/SMTP on most accounts. |
+| Mail | [Google Workspace Gmail](getting-started.html#google-workspace-gmail) with an organization-managed Internal OAuth app, [personal Gmail with a Google app password](getting-started.html#gmail-with-an-app-password), **Outlook.com / Microsoft 365** via IMAP/SMTP with Microsoft OAuth2 (built-in Microsoft sign-in or an organization Microsoft Entra app registration), and IMAP/SMTP with a password or app password (such as Fastmail and iCloud) | App passwords depend on Google account eligibility. [Switching Gmail to IMAP](mail-accounts.html#switch-gmail-to-imap) is per device. Exchange Online mailboxes need IMAP and Authenticated SMTP enabled (and admin consent if restricted); Exchange On-Premises without OAuth/IMAP is not covered. |
 | Proton Mail | Local Proton Mail Bridge | Bridge must be running; use its credentials |
-| Calendar | [Google Calendar](calendar.html#connect-google-calendar) with built-in Google sign-in when available, or a Workspace OAuth client | Separate connection from mail. CalDAV is unavailable. |
+| Calendar | [Google Calendar](calendar.html#connect-google-calendar) with built-in Google sign-in when available, or a Workspace OAuth client, and [Microsoft Calendar (Outlook.com / Microsoft 365)](calendar.html#connect-microsoft-calendar) via Microsoft Graph | Separate connection from mail; Microsoft v1 omits coworker availability checks and "This and Following Events" recurring deletes; CalDAV is unavailable. |
 | Contacts | Local profiles; CSV and vCard import/export; read-only **Mac Contacts** (macOS) | No ongoing Google Contacts or CardDAV synchronization |
 | AI | Supported providers or a compatible custom endpoint | Optional; requires your own key and provider access |
 | S/MIME signing | macOS Keychain, Windows certificate store, or a `.p12`/`.pfx` file you import on Linux | Signing and signature verification only; encrypted mail can't be opened yet. See [Signing certificates](mail-accounts.html#signing-certificates). |

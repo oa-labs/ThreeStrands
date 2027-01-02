@@ -2,7 +2,7 @@
 title: Manage Mail Accounts
 nav: Mail Accounts
 summary: Connect, recognize, reconnect, and remove accounts without confusing local setup with other devices.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Connect an Account {#connect-an-account}
@@ -11,9 +11,10 @@ Start in Getting Started and choose the connection that matches your mail:
 
 - [**Google Workspace Gmail**](getting-started.html#google-workspace-gmail) — connect with your organization’s OAuth client.
 - [**Personal Gmail with an app password**](getting-started.html#gmail-with-an-app-password)
+- [**Outlook.com / Microsoft 365**](getting-started.html#outlook-and-microsoft-365) — IMAP/SMTP with Microsoft OAuth2.
 - [**Another IMAP account**](getting-started.html#connect-an-imap-account)
 - **Proton Mail** needs [Bridge](proton-bridge.html).
-- **Calendar** connects separately under [**Settings → Calendar Accounts**](calendar.html#connect-google-calendar).
+- **Calendar** connects separately under [**Settings → Calendar Accounts**](calendar.html#connect-google-calendar). Google Calendar and Microsoft Calendar each have their own connection there.
 
 Archiving and labels depend on your server:
 
@@ -75,7 +76,7 @@ Each sending address can sign outgoing mail with an S/MIME certificate. Under **
 ## Switch and Recognize Accounts {#switch-and-recognize-accounts}
 
 - **Recognize an account:** in **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**, and avatar color.
-- **More actions (`⋯`) menu:** **Signature Defaults…**, **Aliases…** (on Workspace Gmail), **Sending Addresses…** (on IMAP), **Change Google Sign-in Setup…**, **Switch to Gmail via IMAP…**, **IMAP Editing Device…** (with Replicated Sync), and **Disconnect…**.
+- **More actions (`⋯`) menu:** **Signature Defaults…**, **Aliases…** (on Workspace Gmail), **Sending Addresses…** (on IMAP), **Change Google Sign-in Setup…**, **Change Microsoft Entra client…**, **Switch to Gmail via IMAP…**, **IMAP Editing Device…** (with Replicated Sync), and **Disconnect…**.
 - **Reorder accounts:** use the **Reorder accounts** arrows to move an account up or down.
 - **Switch accounts:** choosing an account in the sidebar switches to that account while keeping your current view open. Click the selected account again to open Mail; the combined view shows all accounts.
 - **Keyboard shortcuts:** <kbd>⌘/Ctrl + 1</kbd> through <kbd>⌘/Ctrl + 9</kbd> follow the account order, and <kbd>⌘/Ctrl + 0</kbd> shows all accounts.
@@ -94,6 +95,7 @@ To add a logo, use **Choose Logo…** to upload a PNG up to 128 KB and 512 × 51
 If an account needs attention, open **Settings → Mail Accounts** and click **Reconnect**, then:
 
 - **Workspace Gmail:** sign in with the mailbox already connected here.
+- **Outlook.com / Microsoft 365:** reconnect via Microsoft sign-in. Use **More actions (`⋯`) → Change Microsoft Entra client…** to switch Entra clients.
 - **Gmail with an app password or another IMAP account:** review the password and server settings. You can also change an IMAP password under **Advanced settings → Edit server settings…**.
 - **After reconnecting:** review missed scheduled sends in **Outbox** and check Sent before retrying an uncertain delivery.
 

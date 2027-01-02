@@ -138,7 +138,7 @@ describe("OpenedCalendarDialog", () => {
     const find = vi.spyOn(mailClient, "findCalendarInvitation");
     const { dialog } = renderDialog(file([invitation]), { calendarConnected: false });
 
-    expect(within(dialog).getByText("Connect a Google Calendar account in Settings to answer or add this invitation.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Connect a calendar account in Settings to answer or add this invitation.")).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Add to Calendar" })).toBeNull();
     expect(find).not.toHaveBeenCalled();
   });

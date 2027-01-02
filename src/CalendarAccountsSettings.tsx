@@ -236,8 +236,8 @@ export function CalendarAccountsSettings({
         <div className="notice accounts-config-notice">
           <CircleAlert size={ICON_SIZE.md} />
           <div>
-            <strong>Google Calendar setup is needed</strong>
-            <p>Use the join code or Google setup file from your administrator to connect a work calendar.</p>
+            <strong>Calendar setup is needed</strong>
+            <p>Use a Google setup file or join code from your administrator, or add a Microsoft Entra client to connect a calendar.</p>
           </div>
         </div>
       ) : null}
