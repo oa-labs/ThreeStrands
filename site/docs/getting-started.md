@@ -22,7 +22,7 @@ ThreeStrands stores your mail cache in a local database on your computer. Sign-i
 
 ## Connect Gmail {#connect-gmail}
 
-Choose **Work Gmail**, **Personal Gmail**, **Outlook.com / Microsoft 365**, or **IMAP Account** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**.
+Choose **Work Gmail**, **Personal Gmail**, or **IMAP Account** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**. **Outlook.com / Microsoft 365** is available from **Settings → Mail Accounts → Add Account**.
 
 The welcome screen also offers **Google Calendar**, **Import Settings**, **Sync from Another Device**, and **Try Sample Inbox**. Use the sample inbox to explore before connecting real mail.
 
@@ -65,11 +65,12 @@ Common providers:
 - **Fastmail** — requires an app password (`imap.fastmail.com:993` Implicit TLS / `smtp.fastmail.com:465` Implicit TLS).
 - **iCloud Mail** — requires an Apple Account app-specific password from `account.apple.com` (`imap.mail.me.com:993` Implicit TLS / `smtp.mail.me.com:587` STARTTLS).
 - **Yahoo Mail** — requires a Yahoo app password where your account allows generating one.
+
 ### Outlook.com and Microsoft 365 {#outlook-and-microsoft-365}
 
 Outlook.com and Microsoft 365 mail connects over IMAP/SMTP with Microsoft OAuth2, because Microsoft blocks basic password IMAP sign-in on most accounts.
 
-1. Choose **Outlook.com / Microsoft 365** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**.
+1. Choose **Outlook.com / Microsoft 365** from **Settings → Mail Accounts → Add Account**.
 2. Pick **Built-in Microsoft Sign-In** when available in your build, or add an organization Microsoft Entra client (an app registration) and select it.
 3. Sign in in the browser and allow access. ThreeStrands never sees your password.
 4. Confirm the mailbox mapping when prompted.
