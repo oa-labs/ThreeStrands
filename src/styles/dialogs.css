@@ -58,7 +58,6 @@
 .task-editor-modal { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); overflow-y: auto; }
 .task-editor-modal > header { position: sticky; top: 0; z-index: var(--z-local-front); background: var(--raised); }
 .task-editor-modal .modal-form-actions { position: sticky; bottom: 0; z-index: var(--z-local-front); margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1); padding: var(--space-3) var(--dialog-inset); border-top: 1px solid var(--border); background: var(--raised); }
-.calendar-event-modal { width: min(var(--dialog-w-event), calc(100vw - var(--dialog-edge))); overflow-y: auto; container-type: inline-size; }
 /* Title, Cancel and Save stay in view while the fields scroll between them. */
 .calendar-event-modal > header { position: sticky; top: 0; z-index: var(--z-local-front); background: var(--raised); }
 .calendar-event-modal .modal-form-actions { position: sticky; bottom: 0; z-index: var(--z-local-front); margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1); padding: var(--space-3) var(--dialog-inset); border-top: 1px solid var(--border); background: var(--raised); }

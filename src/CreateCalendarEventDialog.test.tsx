@@ -523,13 +523,15 @@ describe("EditCalendarEventDialog", () => {
     }
   });
 
-  it("gives the Title input the prominence class in both dialogs", () => {
+  it("shows a visible label for the required Title field in both dialogs", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.getByLabelText("Title")).toHaveClass("calendar-event-title-input");
+    expect(screen.getByText("Title", { exact: true })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Title" })).toBeRequired();
     cleanup();
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
       onClose={vi.fn()} onCreated={vi.fn()} />);
-    expect(screen.getByLabelText("Title")).toHaveClass("calendar-event-title-input");
+    expect(screen.getByText("Title", { exact: true })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Title" })).toBeRequired();
   });
 
   it("arranges fields in main and side columns in both dialogs", () => {

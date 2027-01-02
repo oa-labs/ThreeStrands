@@ -44,10 +44,8 @@
 .tasks-workspace .task-toolbar .task-search input { height: var(--control-h); padding: 0 var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font-size: var(--text-body); }
 .tasks-workspace .task-toolbar .task-view-nav { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: 0; border: 0; overflow: visible; }
 
-/* Event editing keeps scheduling actions and their context together. The title
- * has no side padding, so its text starts on the dialog gutter with the heading. */
-.modal-form input.calendar-event-title-input { height: var(--control-h); font-size: var(--text-pane-title); font-weight: var(--weight-semibold); padding: var(--space-2) 0; border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: transparent; }
-.modal-form input.calendar-event-title-input:focus-visible { border-bottom-color: var(--accent); }
+.calendar-event-modal { width: min(var(--dialog-w-event), calc(100vw - var(--dialog-edge))); overflow-y: auto; container-type: inline-size; }
+
 .calendar-event-fields { display: flex; flex-direction: column; gap: var(--space-3); border: 0; padding: 0; margin: 0; min-width: 0; }
 /* Details on the left (3fr), guests on the right (2fr); one column when the
  * modal cannot fit two columns of about 28rem. DOM order keeps the right

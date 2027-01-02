@@ -1,5 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { connectCalendar } from "./googleOAuth";
+
+async function expectStandardTitleField(dialog: Locator) {
+  const title = dialog.getByRole("textbox", { name: "Title" });
+  const date = dialog.getByRole("textbox", { name: "Start date" });
+  const style = await date.evaluate((input) => {
+    const { fontSize, fontWeight, height, borderRadius } = getComputedStyle(input);
+    return { fontSize, fontWeight, height, borderRadius };
+  });
+  await expect(title).toHaveCSS("font-size", style.fontSize);
+  await expect(title).toHaveCSS("font-weight", style.fontWeight);
+  await expect(title).toHaveCSS("height", style.height);
+  await expect(title).toHaveCSS("border-radius", style.borderRadius);
+}
 
 test("the Event details heading icon aligns with the detail row icons", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-09-21T14:00:00Z"));
@@ -90,6 +103,7 @@ test("rescheduling keeps the proposed time behind the pinned footer and shows th
   await page.getByRole("button", { name: "Calendar (2)" }).click();
   await page.getByRole("button", { name: "New Event…", exact: true }).click();
   const create = page.getByRole("dialog", { name: "New Event" });
+  await expectStandardTitleField(create);
   await create.getByRole("textbox", { name: "Title" }).fill("Project review");
   const invite = create.getByRole("textbox", { name: "Invite People" });
   await invite.fill("guest@example.com");
@@ -98,6 +112,7 @@ test("rescheduling keeps the proposed time behind the pinned footer and shows th
   await page.getByRole("button", { name: "Reschedule", exact: true }).click();
 
   const edit = page.getByRole("dialog", { name: "Edit Event" });
+  await expectStandardTitleField(edit);
   const suggestion = edit.getByRole("complementary", { name: "Suggested Times" }).getByRole("button").first();
   const save = edit.getByRole("button", { name: "Save Changes", exact: true });
   await expect(suggestion).toHaveCSS("font-size", await save.evaluate((button) => getComputedStyle(button).fontSize));
