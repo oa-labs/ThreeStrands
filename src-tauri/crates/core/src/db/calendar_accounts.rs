@@ -83,16 +83,44 @@ impl Database {
         })
     }
 
-    pub fn adopt_calendar_account(&self, email: &str) -> DbResult<()> {
+    pub fn get_calendar_account_ignoring_case(
+        &self,
+        email: &str,
+    ) -> DbResult<Option<CalendarAccount>> {
         self.with_connection(|connection| {
-            connection.execute(
-                // A new account goes last; reconnecting one keeps its place and
-                // preserves any existing OAuth client binding.
-                "INSERT INTO calendar_accounts(email, connected_at, status, sort_order)
-                 VALUES (?1, ?2, 'connected', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM calendar_accounts))
-                 ON CONFLICT(email) DO UPDATE SET connected_at = excluded.connected_at, status='connected'",
-                params![email, Utc::now().to_rfc3339()],
+            Ok(connection
+                .query_row(
+                    "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, CASE WHEN ca.provider = 'microsoft' THEN mc.display_name ELSE c.display_name END
+                     FROM calendar_accounts ca
+                     LEFT JOIN google_oauth_clients c ON ca.provider = 'google' AND c.client_id = ca.oauth_client_id
+                     LEFT JOIN microsoft_oauth_clients mc ON ca.provider = 'microsoft' AND mc.client_id = ca.oauth_client_id
+                     WHERE lower(ca.email) = lower(?1)",
+                    [email],
+                    calendar_account_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn adopt_calendar_account(&self, email: &str) -> DbResult<()> {
+        self.with_transaction(|transaction| {
+            // A new account goes last; reconnecting one (matched without
+            // regard to case) keeps its stored spelling, place, provider,
+            // and OAuth client binding.
+            let now = Utc::now().to_rfc3339();
+            let updated = transaction.execute(
+                "UPDATE calendar_accounts
+                 SET connected_at = ?2, status = 'connected'
+                 WHERE lower(email) = lower(?1)",
+                params![email, now],
             )?;
+            if updated == 0 {
+                transaction.execute(
+                    "INSERT INTO calendar_accounts(email, connected_at, status, sort_order)
+                     VALUES (?1, ?2, 'connected', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM calendar_accounts))",
+                    params![email, now],
+                )?;
+            }
             Ok(())
         })
     }
@@ -1025,6 +1053,33 @@ mod tests {
                 .calendar_account_provider_and_client("missing@outlook.com")
                 .unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn adopt_calendar_account_reconnects_case_variants_without_duplicating() {
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account_with_client("User@Example.com", Some("google-client"))
+            .unwrap();
+        database
+            .mark_calendar_account_needs_reauth("User@Example.com")
+            .unwrap();
+        database.adopt_calendar_account("user@example.com").unwrap();
+        let accounts = database.list_calendar_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "User@Example.com");
+        assert_eq!(accounts[0].status, "connected");
+        assert_eq!(
+            accounts[0].oauth_client_id.as_deref(),
+            Some("google-client")
+        );
+        assert_eq!(
+            database
+                .get_calendar_account_ignoring_case("USER@example.com")
+                .unwrap()
+                .map(|account| account.email),
+            Some("User@Example.com".to_string())
         );
     }
 }

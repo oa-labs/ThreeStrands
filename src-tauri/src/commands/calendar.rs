@@ -196,14 +196,14 @@ pub(crate) async fn add_calendar_account(
     let adopted = run_database_task(move || -> AppResult<CalendarAccount> {
         database.adopt_calendar_account_with_client(&email_for_adopt, client_id.as_deref())?;
         let account = database
-            .get_calendar_account(&email_for_adopt)?
+            .get_calendar_account_ignoring_case(&email_for_adopt)?
             .ok_or_else(|| "Calendar account was not saved".to_string())?;
         record_local_entity_write_with(
             &database,
             &replicated,
             threestrands_sync_protocol::EntityType::CalendarAccount,
             &record_id,
-            &serde_json::json!({"email":email_for_adopt,"sortOrder":account.sort_order,"provider":account.provider}),
+            &serde_json::json!({"email":account.email,"sortOrder":account.sort_order,"provider":account.provider}),
             None,
         )?;
         Ok(account)
@@ -302,14 +302,14 @@ pub(crate) async fn reconnect_calendar_account(
             database.adopt_calendar_account(&email)?;
         }
         let account = database
-            .get_calendar_account(&email)?
+            .get_calendar_account_ignoring_case(&email)?
             .ok_or_else(|| "Calendar account was not saved".to_string())?;
         record_local_entity_write_with(
             &database,
             &replicated,
             threestrands_sync_protocol::EntityType::CalendarAccount,
             &record_id,
-            &serde_json::json!({"email":email,"provider":account.provider}),
+            &serde_json::json!({"email":account.email,"provider":account.provider}),
             None,
         )?;
         Ok(account)
