@@ -2,7 +2,10 @@ use serde::Deserialize;
 
 use crate::auth::OAuthCredential;
 
-use super::{calendar_client, checked_json, events_url, GoogleEventTime, LocationUse};
+use super::{
+    calendar_client, checked_json, events_url, transport_error, CalendarError, CalendarResult,
+    GoogleEventTime, LocationUse,
+};
 
 #[derive(Deserialize)]
 struct LocationSearchPage {
@@ -36,14 +39,11 @@ pub async fn search_event_locations(
     auth: OAuthCredential,
     calendar_id: &str,
     query: &str,
-) -> Result<Vec<LocationUse>, String> {
+) -> CalendarResult<Vec<LocationUse>> {
     let Some(url) = events_url(calendar_id)? else {
         return Ok(Vec::new());
     };
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     fetch_location_uses(&calendar_client()?, &token, url, query).await
 }
 
@@ -70,7 +70,7 @@ async fn fetch_location_uses(
     token: &str,
     url: url::Url,
     query: &str,
-) -> Result<Vec<LocationUse>, String> {
+) -> CalendarResult<Vec<LocationUse>> {
     let pages = futures::future::join_all(
         google_location_queries(query)
             .into_iter()
@@ -105,7 +105,7 @@ async fn fetch_location_page(
     token: &str,
     url: url::Url,
     query: String,
-) -> Result<Vec<(Option<String>, LocationUse)>, String> {
+) -> CalendarResult<Vec<(Option<String>, LocationUse)>> {
     let max_results = crate::limits::MAX_LOCATION_SEARCH_EVENTS.to_string();
     let response = client
         .get(url)
@@ -117,7 +117,7 @@ async fn fetch_location_page(
         ])
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     let page: LocationSearchPage = checked_json(response).await?;
     Ok(page
         .items

@@ -1440,7 +1440,7 @@ async fn series_update_of_a_non_repeating_event_is_refused() {
     .await
     .unwrap_err();
     server.abort();
-    assert_eq!(error, DOES_NOT_REPEAT);
+    assert_eq!(error.message(), DOES_NOT_REPEAT);
     assert!(recorded
         .lock()
         .unwrap()
@@ -1464,7 +1464,7 @@ async fn series_update_refuses_a_master_this_account_does_not_organize() {
     .await
     .unwrap_err();
     server.abort();
-    assert_eq!(error, "Only events you organize can be changed");
+    assert_eq!(error.message(), "Only events you organize can be changed");
     assert!(recorded
         .lock()
         .unwrap()
@@ -1621,7 +1621,7 @@ async fn following_delete_refuses_non_repeating_and_non_owned_events() {
     .await
     .unwrap_err();
     server.abort();
-    assert_eq!(err, DOES_NOT_REPEAT);
+    assert_eq!(err.message(), DOES_NOT_REPEAT);
     assert!(recorded
         .lock()
         .unwrap()
@@ -1643,7 +1643,7 @@ async fn following_delete_refuses_non_repeating_and_non_owned_events() {
     .await
     .unwrap_err();
     server.abort();
-    assert_eq!(err, "Only events you organize can be changed");
+    assert_eq!(err.message(), "Only events you organize can be changed");
     assert!(recorded
         .lock()
         .unwrap()
@@ -2104,26 +2104,69 @@ async fn meeting_count_fetch_reports_an_unreadable_calendar_as_an_error() {
 
 #[test]
 fn only_a_rejected_refresh_maps_to_reauthentication_required() {
-    let reauth: CalendarListError =
+    let reauth: CalendarError =
         AccessTokenError::ReauthenticationRequired("invalid_grant".into()).into();
     assert!(matches!(
         reauth,
-        CalendarListError::ReauthenticationRequired(ref message) if message == "invalid_grant"
+        CalendarError::ReauthenticationRequired(ref message) if message == "invalid_grant"
     ));
     assert!(reauth.needs_reconnect());
+    assert!(!reauth.is_unsupported());
     assert_eq!(reauth.to_string(), "invalid_grant");
     assert_eq!(String::from(reauth.clone()), "invalid_grant");
     let app_error: crate::AppError = reauth.into();
     assert_eq!(app_error.to_string(), "invalid_grant");
 
-    let transient: CalendarListError = AccessTokenError::Transient("offline".into()).into();
-    assert!(matches!(transient, CalendarListError::Other(ref message) if message == "offline"));
+    let transient: CalendarError = AccessTokenError::Transient("offline".into()).into();
+    assert!(matches!(transient, CalendarError::Transient(ref message) if message == "offline"));
     assert!(!transient.needs_reconnect());
+    assert!(!transient.is_unsupported());
     assert_eq!(transient.to_string(), "offline");
 
     // A calendarList fetch failure (e.g. an HTTP 401) arrives as a plain
     // string and must not force a reconnect.
-    let other: CalendarListError = "401 Unauthorized".into();
+    let other: CalendarError = "401 Unauthorized".into();
+    assert!(matches!(other, CalendarError::Other(_)));
     assert!(!other.needs_reconnect());
+    assert!(!other.is_unsupported());
     assert_eq!(other.to_string(), "401 Unauthorized");
+
+    let unsupported = CalendarError::Unsupported("not here".into());
+    assert!(unsupported.is_unsupported());
+    assert!(!unsupported.needs_reconnect());
+    assert_eq!(unsupported.message(), "not here");
+
+    let not_found = CalendarError::NotFound("gone".into());
+    assert!(!not_found.needs_reconnect());
+    assert!(!not_found.is_unsupported());
+    assert_eq!(not_found.message(), "gone");
+
+    // HTTP statuses classify by kind, keeping the caller's exact message:
+    // 429/5xx transient, 404/410 not found, everything else (401 included)
+    // other, so a transient API 401 never forces a reconnect.
+    let message = "Google Calendar request failed (401 Unauthorized).".to_string();
+    assert!(matches!(
+        calendar_error_for_status(reqwest::StatusCode::TOO_MANY_REQUESTS, message.clone()),
+        CalendarError::Transient(ref text) if *text == message
+    ));
+    assert!(matches!(
+        calendar_error_for_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR, message.clone()),
+        CalendarError::Transient(ref text) if *text == message
+    ));
+    assert!(matches!(
+        calendar_error_for_status(reqwest::StatusCode::NOT_FOUND, message.clone()),
+        CalendarError::NotFound(ref text) if *text == message
+    ));
+    assert!(matches!(
+        calendar_error_for_status(reqwest::StatusCode::GONE, message.clone()),
+        CalendarError::NotFound(ref text) if *text == message
+    ));
+    assert!(matches!(
+        calendar_error_for_status(reqwest::StatusCode::UNAUTHORIZED, message.clone()),
+        CalendarError::Other(ref text) if *text == message
+    ));
+    assert!(matches!(
+        calendar_error_for_status(reqwest::StatusCode::FORBIDDEN, message),
+        CalendarError::Other(_)
+    ));
 }

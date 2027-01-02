@@ -6,7 +6,8 @@ use crate::auth::OAuthCredential;
 use crate::models::BusyInterval;
 
 use super::{
-    calendar_client, checked_json, events_url, FreeBusyResult, GoogleAttendee, GoogleEventTime,
+    calendar_client, checked_json, events_url, transport_error, CalendarError, CalendarResult,
+    FreeBusyResult, GoogleAttendee, GoogleEventTime,
 };
 
 const FREEBUSY_URL: &str = "https://www.googleapis.com/calendar/v3/freeBusy";
@@ -119,7 +120,7 @@ async fn fetch_drive_time_busy(
     time_max: &str,
     time_zone: &str,
     minutes: u32,
-) -> Result<Vec<BusyInterval>, String> {
+) -> CalendarResult<Vec<BusyInterval>> {
     let url = events_url(calendar_id)?.ok_or("Calendar has no ID")?;
     fetch_drive_time_pages(
         client,
@@ -141,7 +142,7 @@ async fn fetch_drive_time_pages(
     time_max: &str,
     time_zone: &str,
     minutes: u32,
-) -> Result<Vec<BusyInterval>, String> {
+) -> CalendarResult<Vec<BusyInterval>> {
     fetch_busy_pages(
         client,
         access_token,
@@ -161,11 +162,8 @@ pub async fn fetch_holiday_busy(
     time_min: &str,
     time_max: &str,
     time_zone: &str,
-) -> Result<Vec<BusyInterval>, String> {
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> CalendarResult<Vec<BusyInterval>> {
+    let token = auth.access_token().await.map_err(CalendarError::from)?;
     let url = events_url(calendar_id)?.ok_or("Calendar has no ID")?;
     fetch_busy_pages(
         &calendar_client()?,
@@ -230,7 +228,7 @@ async fn fetch_busy_pages(
     time_zone: &str,
     minutes: u32,
     holidays: bool,
-) -> Result<Vec<BusyInterval>, String> {
+) -> CalendarResult<Vec<BusyInterval>> {
     let (time_min, time_max) = crate::availability::buffered_range(time_min, time_max, minutes)?;
     let mut page_token = None;
     let mut seen_tokens = std::collections::HashSet::new();
@@ -246,7 +244,7 @@ async fn fetch_busy_pages(
             request = request.query(&[("pageToken", token)]);
         }
         let page: DriveTimeEvents =
-            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+            checked_json(request.send().await.map_err(transport_error)?).await?;
         for event in page.items {
             let interval = if holidays {
                 holiday_interval(event, time_zone)?
@@ -326,7 +324,7 @@ async fn fetch_guest_batches(
                 })
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(transport_error)?;
             checked_json::<serde_json::Value>(response).await
         }
         .await;
@@ -388,7 +386,7 @@ pub async fn fetch_freebusy(
     time_max: &str,
     time_zone: &str,
     drive_time_buffer_minutes: u32,
-) -> Result<FreeBusyResult, String> {
+) -> CalendarResult<FreeBusyResult> {
     crate::availability::validate_drive_time_buffer(drive_time_buffer_minutes)?;
     if calendar_ids.is_empty() {
         return Ok(FreeBusyResult {
@@ -398,10 +396,7 @@ pub async fn fetch_freebusy(
             errors: Vec::new(),
         });
     }
-    let access_token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+    let access_token = auth.access_token().await.map_err(CalendarError::from)?;
     let client = calendar_client()?;
     let response = client
         .post(FREEBUSY_URL)
@@ -418,7 +413,7 @@ pub async fn fetch_freebusy(
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(transport_error)?;
     let freebusy: GoogleFreeBusy = checked_json(response).await?;
     let mut result = freebusy_result(calendar_ids, freebusy);
     if drive_time_buffer_minutes > 0 {

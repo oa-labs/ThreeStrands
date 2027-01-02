@@ -361,9 +361,7 @@ pub(crate) async fn delete_calendar_event(
         &calendar_id,
     )
     .await?;
-    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &email)
-        .await
-        .map_err(AppError::message)?;
+    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &email).await?;
     let series_id = provider
         .delete_event(&calendar_id, &event_id, delete_change_scope(scope))
         .await?;
@@ -385,9 +383,8 @@ pub(crate) async fn set_calendar_selection(
     calendar_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
-    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &account_id)
-        .await
-        .map_err(AppError::message)?;
+    let provider =
+        resolve_provider_blocking(&state.auth_config, &state.database, &account_id).await?;
     let mut available = provider.list_calendar_options(&account_id).await?;
     let available_ids = available
         .iter()
@@ -478,13 +475,23 @@ async fn resolve_provider_blocking(
     auth_config: &auth::AuthConfig,
     database: &std::sync::Arc<Database>,
     email: &str,
-) -> Result<std::sync::Arc<dyn calendar::CalendarProvider>, String> {
+) -> calendar::CalendarResult<std::sync::Arc<dyn calendar::CalendarProvider>> {
     let auth_config = auth_config.clone();
     let database = database.clone();
     let email = email.to_string();
-    run_database_task(move || resolve_calendar_provider(&auth_config, &database, &email))
-        .await
-        .map_err(|error| error.to_string())
+    // The task's own failure flattens to `AppError` inside
+    // `run_database_task`, so the typed result rides inside an `Ok` to
+    // keep its variant (reauthentication, unsupported) intact.
+    let result = run_database_task(
+        move || -> Result<calendar::CalendarResult<std::sync::Arc<dyn calendar::CalendarProvider>>, String> {
+            Ok(resolve_calendar_provider(&auth_config, &database, &email))
+        },
+    )
+    .await;
+    match result {
+        Ok(provider) => provider,
+        Err(error) => Err(calendar::CalendarError::Other(error.to_string())),
+    }
 }
 
 /// [`connected_calendar_accounts`] on a blocking thread.
@@ -618,8 +625,13 @@ pub(crate) async fn refresh_tray_schedule_cache(
     database: std::sync::Arc<Database>,
     recording: &crate::recording::runtime::RecordingRuntime,
 ) {
-    if !auth_config.has_calendar_oauth() {
-        return;
+    match connected_accounts_blocking(auth_config, &database).await {
+        Ok(accounts) if accounts.is_empty() => return,
+        Ok(_) => {}
+        Err(error) => {
+            log::debug!(target: "recording", "tray calendar refresh skipped: {error}");
+            return;
+        }
     }
     let local_now = chrono::Local::now();
     let Some(today_start) = local_now
@@ -659,7 +671,8 @@ pub(crate) async fn list_schedule_events(
     time_zone: String,
     state: State<'_, AppState>,
 ) -> AppResult<ScheduleResult> {
-    if !state.auth_config.has_calendar_oauth() {
+    let accounts = connected_accounts_blocking(&state.auth_config, &state.database).await?;
+    if accounts.is_empty() && !state.auth_config.has_calendar_oauth() {
         return Err(state
             .auth_config
             .calendar_app_for(None)
@@ -689,7 +702,8 @@ pub(crate) async fn list_events_created_between(
     time_zone: String,
     state: State<'_, AppState>,
 ) -> AppResult<CreatedEventsResult> {
-    if !state.auth_config.has_calendar_oauth() {
+    let accounts = connected_accounts_blocking(&state.auth_config, &state.database).await?;
+    if accounts.is_empty() && !state.auth_config.has_calendar_oauth() {
         return Err(state
             .auth_config
             .calendar_app_for(None)
@@ -697,7 +711,6 @@ pub(crate) async fn list_events_created_between(
             .unwrap_or_else(|| "Google Calendar OAuth is not configured.".to_string())
             .into());
     }
-    let accounts = connected_accounts_blocking(&state.auth_config, &state.database).await?;
     let mut merged: Vec<calendar::CreatedEvent> = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
@@ -706,6 +719,7 @@ pub(crate) async fn list_events_created_between(
                 .await
             {
                 Ok(provider) => provider,
+                Err(error) if error.is_unsupported() => continue,
                 Err(error) => {
                     errors.push(format!("{}: {error}", account.email));
                     continue;
@@ -750,6 +764,7 @@ pub(crate) async fn list_events_created_between(
             .await
         {
             Ok(mut events) => merged.append(&mut events),
+            Err(error) if error.is_unsupported() => {}
             Err(error) => errors.push(format!("{}: {error}", account.email)),
         }
     }
@@ -816,11 +831,17 @@ pub(crate) async fn search_event_locations(
             let email = account.email.clone();
             let query = query.clone();
             searches.push(async move {
-                provider
+                match provider
                     .search_event_locations(&email, calendar_id.as_deref(), &query)
                     .await
-                    .map_err(|error| eprintln!("Location search on a calendar failed: {error}"))
-                    .unwrap_or_default()
+                {
+                    Ok(uses) => uses,
+                    Err(error) if error.is_unsupported() => Vec::new(),
+                    Err(error) => {
+                        eprintln!("Location search on a calendar failed: {error}");
+                        Vec::new()
+                    }
+                }
             });
         }
     }
@@ -934,6 +955,7 @@ pub(crate) async fn find_calendar_invitation(
                 .await
             {
                 Ok(provider) => provider,
+                Err(error) if error.is_unsupported() => continue,
                 Err(error) => {
                     errors.push(format!("{}: {error}", account.email));
                     continue;
@@ -942,6 +964,7 @@ pub(crate) async fn find_calendar_invitation(
         match provider.find_invitation(&account.email, uid).await {
             Ok(Some(event)) => return Ok(Some(event)),
             Ok(None) => {}
+            Err(error) if error.is_unsupported() => {}
             Err(error) => errors.push(format!("{}: {error}", account.email)),
         }
     }
@@ -1046,9 +1069,7 @@ pub(crate) async fn meeting_availability(
         &request.calendar_id,
     )
     .await?;
-    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &email)
-        .await
-        .map_err(AppError::message)?;
+    let provider = resolve_provider_blocking(&state.auth_config, &state.database, &email).await?;
     provider
         .validate_rescheduling_event(&request.calendar_id, &request.event_id)
         .await?;
