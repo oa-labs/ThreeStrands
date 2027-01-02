@@ -64,7 +64,7 @@ In this repository:
 
 - Source file: [`site/public/.well-known/microsoft-identity-association.json`](../site/public/.well-known/microsoft-identity-association.json)
 - Build output: Vite copies `site/public/**` directly into `site/dist/.well-known/microsoft-identity-association.json`.
-- Deployment: pushes to `master` touching `site/**` run [`.github/workflows/site.yml`](../.github/workflows/site.yml), which uploads `site/dist` via `actions/upload-pages-artifact@v5` and deploys via `actions/deploy-pages@v5`. Because the workflow uses artifact-based Pages deployment rather than Jekyll, the `.well-known/` directory is served without needing a `.nojekyll` file.
+- Deployment: pushes to `master` touching `site/**` (or `.github/workflows/site.yml`) run [`.github/workflows/site.yml`](../.github/workflows/site.yml), which uploads `site/dist` via `actions/upload-pages-artifact@v5` with **`include-hidden-files: true`** (required because the action excludes dot-prefixed directories like `.well-known/` from its tar archive by default, while still excluding `.git` and `.github`) and deploys via `actions/deploy-pages@v5`. Because the workflow uses artifact-based Pages deployment rather than Jekyll, no `.nojekyll` file is needed.
 - Automated check: `tests/site/site.spec.ts` verifies the built site serves `./.well-known/microsoft-identity-association.json` with HTTP `200`, `application/json`, and the expected `associatedApplications` payload.
 
 ### Apex vs. `www` Redirect Caveat

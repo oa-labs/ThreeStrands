@@ -85,6 +85,7 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: site/dist
+          include-hidden-files: true
 
   deploy:
     name: Deploy to GitHub Pages
