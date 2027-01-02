@@ -24,18 +24,20 @@ Notes on the redirect URI:
 
 ## 2. Configure Delegated API Permissions
 
-Under **Manage → API permissions → Add a permission**:
+Under **Manage → API permissions → Add a permission → Microsoft Graph → Delegated permissions**:
 
-1. **Microsoft Graph → Delegated permissions** (OpenID scopes):
+1. Under **OpenId permissions**:
    - `openid`
    - `email`
    - `profile`
    - `offline_access`
-2. **APIs my organization uses** → search **Office 365 Exchange Online** → **Delegated permissions**:
-   - `IMAP.AccessAsUser.All` (`https://outlook.office.com/IMAP.AccessAsUser.All`)
-   - `SMTP.Send` (`https://outlook.office.com/SMTP.Send`)
+2. Search for and add:
+   - `IMAP.AccessAsUser.All`
+   - `SMTP.Send`
 
-ThreeStrands requests this exact scope string on both authorization/token exchange and token refresh:
+> **Note:** Look under **Microsoft Graph**, not **Office 365 Exchange Online**. In the Entra portal, **Office 365 Exchange Online** under *APIs my organization uses* only exposes daemon **Application** permissions (`IMAP.AccessAsApp`, `SMTP.SendAsApp`) and does not appear at all on tenants without an Exchange Online license.
+
+At runtime, Entra v2.0 uses dynamic consent, so ThreeStrands still requests the full Exchange Online resource scope URLs on both authorization/token exchange and token refresh:
 
 ```text
 openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send
